@@ -34,6 +34,17 @@ class WindowsInputTests(unittest.TestCase):
                 windows.edit_text(target, 2, "旧草稿")
             send.assert_not_called()
 
+    def test_send_emits_a_real_enter_key_after_the_last_character(self):
+        target = Target(3, 4, 5, "编辑器")
+        def capture(count, data, size):
+            self.assertEqual([(event.keyboard.key, event.keyboard.flags) for event in data],
+                             [(0, 4), (0, 6), (13, 0), (13, 2)])
+            return count
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture):
+            windows.edit_text(target, 0, "末", enter=True)
+
     def test_physical_modifier_does_not_turn_remote_backspace_into_a_shortcut(self):
         target = Target(3, 4, 5, "编辑器")
         with patch.object(windows, "read_target", return_value=target), \

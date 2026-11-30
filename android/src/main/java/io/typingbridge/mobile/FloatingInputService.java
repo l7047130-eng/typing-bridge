@@ -54,6 +54,7 @@ public final class FloatingInputService extends Service {
     private FrameLayout root;
     private TextView ball;
     private TextView status;
+    private TextView submit;
     private EditText editor;
     private WebView page;
     private boolean expanded;
@@ -186,12 +187,22 @@ public final class FloatingInputService extends Service {
 
         status = label("", 13);
         status.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        status.setPadding(dp(11), 0, dp(51), 0);
+        status.setPadding(dp(11), 0, dp(97), 0);
         status.setOnClickListener(view -> {
             if (retry) evaluate(LIVE + "?.retry()", null);
         });
         status.setVisibility(View.GONE);
         root.addView(status, new FrameLayout.LayoutParams(-1, -1));
+
+        submit = label("发送", 14);
+        submit.setContentDescription("发送，在电脑按回车");
+        submit.setFocusable(false);
+        submit.setEnabled(false);
+        submit.setVisibility(View.GONE);
+        submit.setOnClickListener(view -> submitText());
+        FrameLayout.LayoutParams sendLayout = new FrameLayout.LayoutParams(dp(49), -1, Gravity.END);
+        sendLayout.setMarginEnd(dp(48));
+        root.addView(submit, sendLayout);
 
         ball = label("⌨", 20);
         ball.setContentDescription("打开电脑输入");
@@ -228,7 +239,7 @@ public final class FloatingInputService extends Service {
             send.run();
         }
         expanded = open;
-        layout.width = dp(open ? 196 : 48);
+        layout.width = dp(open ? 228 : 48);
         layout.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | (open ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
@@ -238,6 +249,8 @@ public final class FloatingInputService extends Service {
         }
         manager.updateViewLayout(root, layout);
         status.setVisibility(open ? View.VISIBLE : View.GONE);
+        submit.setVisibility(open ? View.VISIBLE : View.GONE);
+        submit.setEnabled(false);
         editor.setVisibility(open ? View.VISIBLE : View.GONE);
         ball.setText(open ? "×" : "⌨");
         ball.setContentDescription(open ? "收起电脑输入" : "打开电脑输入");
@@ -258,6 +271,19 @@ public final class FloatingInputService extends Service {
         }
     }
 
+    private void submitText() {
+        if (BaseInputConnection.getComposingSpanStart(editor.getText()) >= 0) {
+            status.setText("请先在键盘选字");
+            return;
+        }
+        handler.removeCallbacks(send);
+        send.run();
+        submit.setEnabled(false);
+        evaluate(LIVE + "?.submit(" + reset + ")", accepted -> {
+            if (expanded && !"true".equals(accepted)) status.setText("同步完成后可发送");
+        });
+    }
+
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!expanded) return;
@@ -276,6 +302,8 @@ public final class FloatingInputService extends Service {
                 clearEditor();
             }
             retry = state.optBoolean("retry");
+            submit.setEnabled(state.optBoolean("canSubmit"));
+            submit.setAlpha(submit.isEnabled() ? 1 : .55f);
             String message = state.optString("message");
             if (retry) message = "点此重试上一操作";
             else if (message.isEmpty()) {

@@ -91,7 +91,7 @@ def key_event(key=0, scan=0, flags=0):
     return Input(1, InputData(keyboard=KeyboardInput(key, scan, flags, 0, 0)))
 
 
-def edit_text(target, delete, text):
+def edit_text(target, delete, text, enter=False):
     events = []
     for _ in range(delete):
         events.extend((key_event(key=8), key_event(key=8, flags=2)))
@@ -99,6 +99,8 @@ def edit_text(target, delete, text):
     for offset in range(0, len(encoded), 2):
         unit = int.from_bytes(encoded[offset:offset + 2], "little")
         events.extend((key_event(scan=unit, flags=4), key_event(scan=unit, flags=6)))
+    if enter:
+        events.extend((key_event(key=13), key_event(key=13, flags=2)))
     if not events:
         return
     batch = (Input * len(events))(*events)

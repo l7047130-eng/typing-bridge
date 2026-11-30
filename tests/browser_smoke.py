@@ -54,7 +54,7 @@ def main():
             browser = playwright.chromium.launch(channel="chrome", args=[
                 "--no-proxy-server", "--host-resolver-rules=MAP typing.test 127.0.0.1",
             ])
-            phone = pair(browser.new_context(viewport={"width": 375, "height": 780}, is_mobile=True), "手机")
+            phone = pair(browser.new_context(viewport={"width": 375, "height": 780}, is_mobile=True, has_touch=True), "手机")
             tablet = pair(browser.new_context(viewport={"width": 768, "height": 900}, has_touch=True), "平板")
             sent_bodies = []
             phone.on("request", lambda req: sent_bodies.append(req.post_data) if req.method == "POST" else None)
@@ -149,6 +149,28 @@ def main():
             phone.locator("#keyboard-mode").click()
             wait_for(lambda: any(frame[5] is False for frame in mouse))
             assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+            phone.goto(address + "?android=1")
+            expect(phone.locator("#mouse-panel")).to_be_visible()
+            expect(phone.locator("#keyboard-panel")).to_be_hidden()
+            hub.enable_pointer(False)
+            expect(phone.locator("#pad-status")).to_contain_text("接收端顶部")
+            expect(phone.locator("#left-click")).to_be_disabled()
+            hub.enable_pointer(True)
+            expect(phone.locator("#left-click")).to_be_enabled()
+            touchscreen = phone.context.new_cdp_session(phone)
+            box = phone.locator("#touch-surface").bounding_box()
+            point = {"x": box["x"] + 40, "y": box["y"] + 50, "id": 1}
+            start_count = len(mouse)
+            touchscreen.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+            new_point = {**point, "x": point["x"] + 50, "y": point["y"] + 32}
+            touchscreen.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [new_point]})
+            touchscreen.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            wait_for(lambda: any(frame[0] > 0 and frame[1] > 0 for frame in mouse[start_count:]))
+            touchscreen.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+            touchscreen.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            wait_for(lambda: any(frame[4] == "left" for frame in mouse[start_count:]))
+
             phone.goto(address + "?floating=1")
             phone.wait_for_function("window.typingBridgeLive?.state().online")
             def floating_input(text, deletes=0):
@@ -164,6 +186,14 @@ def main():
             wait_for(lambda: edits[-1] == (second, 2, ""))
             assert floating_input("", 1)
             wait_for(lambda: edits[-1] == (second, 1, ""))
+            phone.wait_for_function("window.typingBridgeLive.state().canSubmit")
+            assert phone.evaluate("""() => {
+                const keyboard = window.typingBridgeLive;
+                const version = keyboard.state().reset;
+                keyboard.input("发送测试", 0, version);
+                return keyboard.submit(version) && !keyboard.submit(version);
+            }""")
+            wait_for(lambda: edits[-1] == (second, 0, "发送测试", True))
             print("PASS | composition, live edits and deletion via floating input, caret following, relay and touchpad")
             browser.close()
     finally:

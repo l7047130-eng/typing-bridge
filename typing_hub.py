@@ -271,16 +271,20 @@ class Hub:
                 self.preview = None
             return
         delete = body.get("delete", 0) if op == "edit" else 0
-        if type(delete) is not int or not 0 <= delete <= MAX_TEXT:
+        enter = body.get("enter", False) if op == "edit" else False
+        if type(delete) is not int or not 0 <= delete <= MAX_TEXT or type(enter) is not bool:
             raise HubError("invalid")
-        if not text and not delete:
+        if not text and not delete and not enter:
             raise HubError("empty")
         # The platform rechecks the foreground immediately before sending one batch.
         try:
-            if delete:
+            if delete or enter:
                 if self.edit_text is None:
                     raise HubError("invalid")
-                self.edit_text(self.target, delete, text)
+                if enter:
+                    self.edit_text(self.target, delete, text, True)
+                else:
+                    self.edit_text(self.target, delete, text)
             else:
                 self.insert_text(self.target, text)
         except HubError as error:

@@ -158,7 +158,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         String last = preferences.getString("last_origin", "");
         if (!last.isEmpty()) {
             addSpace(page, 19);
-            page.addView(button("打开上次连接", false, () -> {
+            page.addView(button("触控板 · 打开上次连接", false, () -> {
                 try {
                     showConnection(ServerAddress.parse(last, false));
                 } catch (URISyntaxException error) {

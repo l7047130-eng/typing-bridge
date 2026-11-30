@@ -75,6 +75,9 @@ class ReceiverWindow:
         self.label(top, "跨设备打字", size=22, weight="bold", bg=BG).pack(side="left")
         ttk.Button(top, text="收起到托盘", command=self.minimize).pack(side="right")
         ttk.Button(top, text="应用更新", command=lambda: show_update(self)).pack(side="right", padx=(0, 6))
+        self.pointer = tk.BooleanVar(value=self.https_settings.pointer_allowed)
+        tk.Checkbutton(top, text="允许手机触控板", variable=self.pointer, command=self.toggle_pointer,
+                       bg=BG, fg=INK, activebackground=BG, selectcolor=CARD).pack(side="right", padx=(0, 12))
 
         columns = tk.Frame(outer, bg=BG)
         columns.pack(fill="both", expand=True)
@@ -114,12 +117,6 @@ class ReceiverWindow:
         self.label(target_card, "电脑输入位置", size=12, weight="bold").pack(fill="x")
         self.target = self.label(target_card, color=MUTED, wraplength=195, justify="left")
         self.target.pack(fill="x", pady=(6, 8))
-        self.pointer = tk.BooleanVar(value=False)
-        tk.Checkbutton(
-            target_card, text="允许手机触控板", variable=self.pointer,
-            command=lambda: self.hub.enable_pointer(self.pointer.get()),
-            bg=CARD, fg=INK, activebackground=CARD, selectcolor=CARD,
-        ).pack(fill="x", anchor="w")
 
         right = self.card(columns)
         right.grid(row=0, column=1, sticky="nsew")
@@ -150,6 +147,16 @@ class ReceiverWindow:
         return tk.Text(parent, height=height, wrap="word", bg="#f4f7fb", fg=INK, insertbackground=INK,
                        padx=8, pady=7, bd=0, highlightbackground="#d9e3f2", highlightthickness=1,
                        highlightcolor=ACCENT, undo=True)
+
+    def toggle_pointer(self):
+        enabled = self.pointer.get()
+        self.hub.enable_pointer(enabled)
+        try:
+            self.https_settings.save_pointer(enabled)
+        except OSError:
+            self.status.configure(text="无法保存触控板设置，本次开关已生效。")
+        else:
+            self.status.configure(text="触控板已允许，手机可立即操作。" if enabled else "已关闭手机触控板。")
 
     def build_preview(self):
         self.preview = tk.Toplevel(self.root)

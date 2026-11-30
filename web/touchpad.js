@@ -11,6 +11,8 @@ window.createTouchpad = function createTouchpad(actions) {
   let gesture = null;
   let x = 0, y = 0, scroll = 0, horizontal = 0;
   let permission = false;
+  let connected = false;
+  let fault = "";
   let shown = false;
   let dragging = false;
   let busy = false;
@@ -18,14 +20,16 @@ window.createTouchpad = function createTouchpad(actions) {
   let sequence = 0;
   let dirty = false;
 
-  function controls(note) {
+  function controls() {
     const ready = permission && shown;
     surface.dataset.enabled = String(ready);
     left.disabled = right.disabled = !ready || dragging;
     drag.disabled = !ready;
     drag.setAttribute("aria-pressed", String(dragging));
     drag.textContent = dragging ? "松开左键" : "按住拖动";
-    status.textContent = note || (permission ? "已启用" : "请在电脑允许触控板");
+    status.textContent = !connected ? "正在连接电脑"
+      : !permission ? "请在 Windows 接收端顶部勾选「允许手机触控板」"
+      : fault || "已启用";
   }
 
   function schedule(delay = 28) {
@@ -47,15 +51,18 @@ window.createTouchpad = function createTouchpad(actions) {
       const result = await actions.send(frame);
       if (!result.ok) {
         if (result.error === "pointer_disabled") settings(false, sequence);
-        else controls(result.error === "pointer_busy" ? "另一台设备正在拖动" : "电脑暂未接收指针");
+        else {
+          fault = result.error === "pointer_busy" ? "另一台设备正在拖动"
+            : result.error === "pointer_failed" ? "Windows 未接收鼠标操作，请切到普通窗口再试"
+            : "电脑暂未接收指针";
+          controls();
+        }
       } else {
+        fault = "";
         controls();
       }
     } catch {
-      controls("触控板连接中断");
-      dragging = false;
-      x = y = scroll = horizontal = 0;
-      taps.length = 0;
+      settings(false, sequence, false);
     } finally {
       busy = false;
       if (dirty || taps.length || [x, y, scroll, horizontal].some((value) => Math.abs(value) >= 1)) schedule();
@@ -83,15 +90,19 @@ window.createTouchpad = function createTouchpad(actions) {
     }
   }
 
-  function settings(next, lastSequence) {
+  function settings(next, lastSequence, online = true) {
     sequence = Math.max(sequence, lastSequence || 0);
+    next = Boolean(next) && online;
     if (permission && !next) {
       stopGesture(false);
       dragging = false;
+      dirty = false;
       clearTimeout(timer);
       timer = 0;
     }
-    permission = Boolean(next);
+    if (permission !== next || connected !== online) fault = "";
+    permission = next;
+    connected = online;
     controls();
   }
 
@@ -103,7 +114,7 @@ window.createTouchpad = function createTouchpad(actions) {
 
   surface.addEventListener("contextmenu", (event) => event.preventDefault());
   surface.addEventListener("pointerdown", (event) => {
-    if (!permission || !shown || event.button !== 0) return;
+    if (!permission || !shown || (event.pointerType === "mouse" && event.button !== 0)) return;
     event.preventDefault();
     try { surface.setPointerCapture(event.pointerId); } catch { /* Pointer may have ended. */ }
     if (!contacts.size) gesture = { start: performance.now(), travel: 0, count: 0 };

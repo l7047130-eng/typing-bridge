@@ -142,3 +142,20 @@ class ConnectionTests(TestCase):
             unreadable = HttpsSettings(path)
             self.assertIsNone(unreadable.address)
             self.assertIn("无法读取", unreadable.warning)
+
+    def test_touchpad_opt_in_survives_restarts_and_https_changes(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            path.write_text('{"public_url":"https://typing.example.com"}', encoding="utf-8")
+            settings = HttpsSettings(path)
+            self.assertFalse(settings.pointer_allowed)
+            settings.save_pointer(True)
+            reloaded = HttpsSettings(path, override="https://other.example.com")
+            self.assertTrue(reloaded.pointer_allowed)
+            reloaded.save_pointer(False)
+            settings = HttpsSettings(path)
+            self.assertEqual(settings.address, "https://typing.example.com")
+            self.assertFalse(settings.pointer_allowed)
+            settings.save_pointer(True)
+            settings.save(None)
+            self.assertTrue(HttpsSettings(path).pointer_allowed)

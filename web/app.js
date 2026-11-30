@@ -123,7 +123,7 @@ function connection(text, connected = false) {
 function showPairing(text, allowPair = Boolean(pairing)) {
   paired = online = false;
   clearTimeout(editTimer);
-  touchpad.settings(false);
+  touchpad.settings(false, 0, false);
   $("workspace").hidden = true;
   $("pairing").hidden = false;
   $("pair-form").hidden = !allowPair;
@@ -267,7 +267,7 @@ async function sync() {
     if (!wasOnline && draft.value) scheduleEdit();
   } catch {
     online = false;
-    touchpad.settings(false);
+    touchpad.settings(false, 0, false);
     connection("正在重连");
     if (!paired) {
       $("pairing").hidden = false;
@@ -345,7 +345,11 @@ function liveDelta(before, after) {
   return { delete: old.length - prefix, text: next.slice(prefix).join("") };
 }
 
-async function queueSend(automatic = false) {
+function canSubmit() {
+  return floating && online && !pending && !busy && !inDoubt && target.status === "ready";
+}
+
+async function queueSend(automatic = false, enter = false) {
   if (busy || !online || (composing && !pending) || inDoubt) return;
   clearTimeout(editTimer);
   if (!pending) {
@@ -355,11 +359,11 @@ async function queueSend(automatic = false) {
     const deletes = editing ? extraDeletes : 0;
     const delta = editing ? liveDelta(committed, full) : { text: full, delete: 0 };
     delta.delete += deletes;
-    if ((!delta.text && !delta.delete) || (!insert && !delta.text.trim())) return;
+    if ((!delta.text && !delta.delete && !enter) || (!insert && !delta.text.trim())) return;
     if (insert && target.status !== "ready") return;
-    const payload = insert ? mutate(editing ? "edit" : "insert", { ...delta, generation: target.generation })
+    const payload = insert ? mutate(editing ? "edit" : "insert", { ...delta, enter, generation: target.generation })
       : mutate("relay", { text: delta.text, to: recipient.value });
-    pending = { payload, full, automatic, insert, editing, deletes, version: resetVersion };
+    pending = { payload, full, automatic, insert, editing, deletes, enter, version: resetVersion };
   }
   const transaction = pending;
   busy = true;
@@ -371,13 +375,14 @@ async function queueSend(automatic = false) {
     pending = null;
     acceptTarget(result.target);
     if (result.ok) {
-      feedback(transaction.insert ? "已提交到电脑目标应用" : "已送到设备收件箱");
+      feedback(transaction.enter ? "已在电脑按下回车" : transaction.insert ? "已提交到电脑目标应用" : "已送到设备收件箱");
       if (transaction.editing) {
         if (transaction.version === resetVersion) {
           committed = transaction.full;
           extraDeletes = Math.max(0, extraDeletes - transaction.deletes);
         }
         scheduleAgain = draft.value !== committed || extraDeletes > 0;
+        if (transaction.enter && !scheduleAgain) discardLive();
       } else {
         resetDraft(true);
       }
@@ -424,7 +429,8 @@ send.addEventListener("click", () => queueSend(live.checked && recipient.value =
 window.typingBridgeLive = {
   state: () => ({
     online, ready: target.status === "ready", paired: Boolean(credentials), reset: resetVersion,
-    retry: Boolean(pending && !busy), message: $("feedback").dataset.error === "true" ? $("feedback").textContent : "",
+    canSubmit: canSubmit(), retry: Boolean(pending && !busy),
+    message: $("feedback").dataset.error === "true" ? $("feedback").textContent : "",
   }),
   input(value, deletes, version) {
     if (!floating || version !== resetVersion) return false;
@@ -440,6 +446,11 @@ window.typingBridgeLive = {
   resume() {
     if (floating && !pending && !busy && (inDoubt || (draft.value === committed && !extraDeletes))) resetDraft();
     if (floating) sync();
+  },
+  submit(version) {
+    if (version !== resetVersion || !canSubmit()) return false;
+    queueSend(true, true);
+    return true;
   },
   retry() {
     if (floating && pending) queueSend(true);

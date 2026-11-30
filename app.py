@@ -61,7 +61,9 @@ def main():
 
     root = tk.Tk()
     root.withdraw()
+    https_settings = HttpsSettings(override=args.public_url)
     hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse, edit_text=edit_text)
+    hub.enable_pointer(https_settings.pointer_allowed)
     try:
         server = TypingServer(("0.0.0.0", args.port), hub)
     except OSError:
@@ -70,7 +72,6 @@ def main():
         return 1
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
-    https_settings = HttpsSettings(override=args.public_url)
     explicit_address = f"http://{args.address}:{server.server_port}" if args.address else ""
     connections = Connections(explicit_address, server, https_settings.address)
     stop_network_scan = threading.Event()
