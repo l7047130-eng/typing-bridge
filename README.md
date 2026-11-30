@@ -6,7 +6,7 @@
 
 在 [GitHub Releases](https://github.com/l7047130-eng/typing-bridge/releases) 下载 Windows 安装程序和 Android APK。从源码构建的安装包会保存在 `dist/`。
 
-- **Windows 10 / 11 x64**：运行 `TypingBridge-Windows-x64-Setup.exe`。安装包包含接收端、Python 运行环境、32 位和 64 位输入法组件，以及可选连接工具。安装需管理员权限，用来注册 Windows 输入法。安装后从开始菜单打开「跨设备打字」。
+- **Windows 10 / 11 x64**：运行 `TypingBridge-Windows-x64-Setup.exe`，选择接收端的安装目录，再决定是否创建桌面快捷方式。开始菜单会添加「跨设备打字」。安装需要管理员权限，系统输入法组件保存在 Program Files。升级时会沿用接收端的原目录，如需换盘，请先退出接收端、切换到其他输入法并卸载旧版，再选择新目录安装。
 - **Android 8.0 及以上**：安装 `TypingBridge-Android.apk`。打开应用后可以扫描电脑二维码，也可以粘贴配对链接。应用内使用 Android WebView 打开同一套打字和触控板界面，并使用系统当前输入法。相机权限只在扫码时请求。
 
 ## 用手机在 Windows 光标处输入
