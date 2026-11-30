@@ -1,0 +1,108 @@
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+from nacl.exceptions import CryptoError
+
+from typing_http import pack, unpack
+from typing_hub import DESKTOP, Hub, HubError, Target, token
+
+
+class TypingHubTests(unittest.TestCase):
+    def setUp(self):
+        self.first = Target(11, 12, 10, "编辑器")
+        self.second = Target(21, 22, 20, "聊天窗口")
+        self.active = self.first
+        self.writes = []
+        self.hub = Hub(lambda: self.active, lambda target, text: self.writes.append((target, text)))
+
+    def pair(self, name):
+        invite = self.hub.invite_id
+        return self.hub.join(invite, token(), name)[0]
+
+    def send(self, peer, op, sequence, **fields):
+        return self.hub.operate(peer, {"op": op, "request": token(), "seq": sequence, **fields})
+
+    def test_invite_is_one_time_but_same_claim_can_retry(self):
+        invite = self.hub.invite_id
+        claim = token()
+        first = self.hub.join(invite, claim, "手机")
+        self.assertEqual(first, self.hub.join(invite, claim, "手机"))
+        self.assertNotEqual(invite, self.hub.invite_id)
+        with self.assertRaisesRegex(HubError, "invite_used"):
+            self.hub.join(invite, token(), "另一手机")
+
+    def test_relay_between_three_devices_and_revocation(self):
+        phone = self.pair("手机")
+        tablet = self.pair("平板")
+        self.hub.desktop_send(phone, "电脑 → 手机")
+        self.assertTrue(self.send(phone, "relay", 1, to=tablet, text="手机 → 平板")["ok"])
+        self.assertTrue(self.send(tablet, "relay", 1, to=DESKTOP, text="平板 → 电脑")["ok"])
+        phone_data = self.hub.operate(phone, {"op": "sync"})
+        self.assertEqual(phone_data["inbox"][0]["text"], "电脑 → 手机")
+        seen = self.hub.operate(phone, {"op": "sync", "inbox_id": phone_data["inbox_id"]})
+        self.assertIsNone(seen["inbox"])
+        self.assertEqual(self.hub.operate(tablet, {"op": "sync"})["inbox"][0]["text"], "手机 → 平板")
+        self.assertEqual(self.hub.desktop_state()["inbox"][0]["text"], "平板 → 电脑")
+        self.hub.revoke(tablet)
+        self.assertIsNone(self.hub.session_key(tablet))
+        self.assertEqual(self.send(phone, "relay", 2, to=tablet, text="无接收端")["error"], "no_device")
+
+    def test_stale_target_is_rejected_and_next_send_follows_current_focus(self):
+        phone = self.pair("手机")
+        self.assertTrue(self.send(phone, "preview", 1, generation=1, text="预览")["ok"])
+        self.active = self.second
+        rejected = self.send(phone, "insert", 2, generation=1, text="旧草稿")
+        self.assertEqual(rejected["error"], "target_changed")
+        self.assertIsNone(self.hub.desktop_state()["preview"])
+        self.assertEqual(self.send(phone, "insert", 3, generation=1, text="旧草稿")["error"], "target_changed")
+        self.assertTrue(self.send(phone, "insert", 4, generation=2, text="新目标")["ok"])
+        self.assertEqual(self.writes, [(self.second, "新目标")])
+
+    def test_retry_concurrently_inserts_once(self):
+        phone = self.pair("手机")
+        question = {"op": "insert", "seq": 1, "request": token(), "generation": 1, "text": "中文🙂\n下一行"}
+        barrier = threading.Barrier(2)
+
+        def send_again():
+            barrier.wait()
+            return self.hub.operate(phone, question)
+
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(send_again) for _ in range(2)]
+            self.assertTrue(all(task.result()["ok"] for task in futures))
+        self.assertEqual(self.writes, [(self.first, question["text"])])
+        self.assertEqual(self.send(phone, "insert", 1, generation=1, text="changed")["error"], "stale")
+
+    def test_mouse_has_local_permission_and_releases_after_a_disconnect(self):
+        phone = self.pair("手机")
+        other = self.pair("平板")
+        events = []
+        self.hub.mouse = lambda *frame: events.append(frame)
+        with self.assertRaisesRegex(HubError, "pointer_disabled"):
+            self.send(phone, "pointer", 1, hold=True)
+        self.hub.enable_pointer(True)
+        self.assertTrue(self.send(phone, "pointer", 2, dx=30, hold=True)["ok"])
+        self.assertEqual(events, [(30, 0, 0, 0, None, True)])
+        with self.assertRaisesRegex(HubError, "pointer_stale"):
+            self.send(phone, "pointer", 2, tap="left")
+        with self.assertRaisesRegex(HubError, "pointer_busy"):
+            self.send(other, "pointer", 1, hold=False, tap="left")
+        self.hub.drag_expires = 0
+        self.hub.desktop_state()
+        self.assertEqual(events[-1], (0, 0, 0, 0, None, False))
+        self.assertTrue(self.send(other, "pointer", 2, wheel=-120, tap="right")["ok"])
+        self.assertEqual(events[-1], (0, 0, -120, 0, "right", None))
+
+    def test_ciphertext_rejects_wrong_direction_and_key(self):
+        key = bytes(range(32))
+        frame = pack(key, "request", {"text": "中文🙂"})
+        self.assertEqual(unpack(key, "request", frame), {"text": "中文🙂"})
+        with self.assertRaises(CryptoError):
+            unpack(key, "response", frame)
+        with self.assertRaises(CryptoError):
+            unpack(bytes(32), "request", frame)
+
+
+if __name__ == "__main__":
+    unittest.main()

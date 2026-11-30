@@ -1,0 +1,158 @@
+"""Exercise the shipped page on a normal insecure LAN-style origin."""
+
+from pathlib import Path
+import sys
+import threading
+import time
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from typing_http import TypingServer
+from typing_hub import Hub, Target
+
+
+def wait_for(predicate):
+    expires = time.monotonic() + 5
+    while time.monotonic() < expires:
+        if predicate():
+            return
+        time.sleep(0.03)
+    raise AssertionError("expected state not reached")
+
+
+def main():
+    first = Target(1, 10, 2, "编辑器")
+    second = Target(3, 30, 4, "新窗口")
+    active = [first]
+    writes = []
+    mouse = []
+    hub = Hub(lambda: active[0], lambda saved, text: writes.append((saved, text)),
+              mouse=lambda *frame: mouse.append(frame))
+    server = TypingServer(("127.0.0.1", 0), hub)
+    address = f"http://typing.test:{server.server_port}/"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def pair(context, name):
+        page = context.new_page()
+        page.set_default_timeout(7000)
+        page.on("pageerror", lambda error: print(f"Browser error: {error}", file=sys.stderr))
+        page.goto(address + "#pair=" + hub.invite_link_token())
+        expect(page.locator("#pair-form")).to_be_visible(timeout=5000)
+        page.locator("#device-name").fill(name)
+        page.locator("#pair-button").click()
+        expect(page.locator("#draft")).to_be_visible()
+        assert page.url == address
+        assert page.evaluate("window.isSecureContext") is False
+        return page
+
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel="chrome", args=[
+                "--no-proxy-server", "--host-resolver-rules=MAP typing.test 127.0.0.1",
+            ])
+            phone = pair(browser.new_context(viewport={"width": 375, "height": 780}, is_mobile=True), "手机")
+            tablet = pair(browser.new_context(viewport={"width": 768, "height": 900}, has_touch=True), "平板")
+            sent_bodies = []
+            phone.on("request", lambda req: sent_bodies.append(req.post_data) if req.method == "POST" else None)
+            editor = phone.locator("#draft")
+            text = "安静打字🙂\n第二行"
+            editor.fill(text)
+            wait_for(lambda: (hub.desktop_state()["preview"] or {}).get("text") == text)
+            assert not writes
+            phone.locator("#send").click()
+            wait_for(lambda: writes == [(first, text)])
+            expect(editor).to_have_value("")
+            assert all("安静打字" not in body for body in sent_bodies)
+
+            editor.fill("要保护的草稿")
+            active[0] = None
+            expect(phone.locator("#target-title")).to_contain_text("输入法")
+            expect(phone.locator("#send")).to_be_disabled()
+            active[0] = second
+            expect(phone.locator("#target-title")).to_contain_text("新窗口")
+            expect(editor).to_have_value("要保护的草稿")
+            assert len(writes) == 1
+            phone.locator("#send").click()
+            wait_for(lambda: len(writes) == 2)
+            assert writes[-1] == (second, "要保护的草稿")
+
+            phone.locator("#live").check()
+            editor.evaluate("""input => {
+                input.dispatchEvent(new CompositionEvent("compositionstart", {bubbles: true}));
+                input.value = "nihao";
+                input.dispatchEvent(new InputEvent("input", {bubbles: true, isComposing: true}));
+            }""")
+            phone.wait_for_timeout(450)
+            assert len(writes) == 2
+            editor.evaluate("""input => {
+                input.value = "你好";
+                input.dispatchEvent(new CompositionEvent("compositionend", {bubbles: true}));
+                input.dispatchEvent(new InputEvent("input", {bubbles: true}));
+            }""")
+            wait_for(lambda: len(writes) == 3)
+            assert writes[-1] == (second, "你好")
+            expect(phone.locator("#send")).to_be_disabled()
+            editor.fill("你好呀🙂")
+            wait_for(lambda: len(writes) == 4)
+            assert writes[-1] == (second, "呀🙂")
+            editor.fill("您好🙂")
+            expect(phone.locator("#feedback")).to_contain_text("已上屏")
+            phone.wait_for_timeout(400)
+            assert len(writes) == 4
+            phone.locator("#reset").click()
+
+            phone.locator("#recipient").select_option(label="平板")
+            editor.fill("<b>文字从手机到平板🙂</b>")
+            phone.locator("#send").click()
+            expect(tablet.locator("#messages p").first).to_have_text("<b>文字从手机到平板🙂</b>")
+            device = next(peer["id"] for peer in hub.desktop_state()["devices"] if peer["name"] == "手机")
+            hub.desktop_send(device, "电脑发给手机")
+            expect(phone.locator("#messages p").first).to_have_text("电脑发给手机")
+            phone.reload()
+            expect(phone.locator("#messages p").first).to_have_text("电脑发给手机")
+            tablet.locator("#recipient").select_option("desktop")
+            tablet.locator("#draft").fill("平板发给电脑")
+            tablet.locator("#send").click()
+            wait_for(lambda: bool(hub.desktop_state()["inbox"]))
+            assert hub.desktop_state()["inbox"][-1]["text"] == "平板发给电脑"
+            phone.locator("#mouse-mode").click()
+            expect(phone.locator("#left-click")).to_be_disabled()
+            hub.enable_pointer(True)
+            expect(phone.locator("#left-click")).to_be_enabled()
+            surface = phone.locator("#touch-surface")
+            surface.evaluate("""pad => {
+                const fire = (type, pointerId, x, y) => pad.dispatchEvent(new PointerEvent(type, {
+                    pointerId, clientX:x, clientY:y, pointerType:"touch", button:0, bubbles:true,
+                }));
+                fire("pointerdown", 1, 50, 50);
+                fire("pointermove", 1, 84, 71);
+                fire("pointerup", 1, 84, 71);
+            }""")
+            wait_for(lambda: any(frame[0] > 0 and frame[1] > 0 for frame in mouse))
+            surface.evaluate("""pad => {
+                const fire = (type, id, x, y) => pad.dispatchEvent(new PointerEvent(type, {
+                    pointerId:id, clientX:x, clientY:y, pointerType:"touch", button:0, bubbles:true,
+                }));
+                fire("pointerdown", 1, 50, 50); fire("pointerdown", 2, 80, 50);
+                fire("pointermove", 1, 50, 75); fire("pointermove", 2, 80, 75);
+                fire("pointerup", 1, 50, 75); fire("pointerup", 2, 80, 75);
+            }""")
+            wait_for(lambda: any(frame[2] < 0 for frame in mouse))
+            phone.locator("#right-click").click()
+            wait_for(lambda: any(frame[4] == "right" for frame in mouse))
+            phone.locator("#drag").click()
+            wait_for(lambda: any(frame[5] is True for frame in mouse))
+            phone.locator("#keyboard-mode").click()
+            wait_for(lambda: any(frame[5] is False for frame in mouse))
+            assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            print("PASS | QR, encrypted messages, composition, caret following, relay, reconnect, touchpad gestures")
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

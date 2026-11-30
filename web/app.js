@@ -1,0 +1,478 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const draft = $("draft");
+const recipient = $("recipient");
+const live = $("live");
+const send = $("send");
+const encode = new TextEncoder();
+const decode = new TextDecoder();
+const cursor = "cursor";
+const savedDevice = "typing-bridge-session";
+const pairTicket = new URLSearchParams(location.hash.slice(1)).get("pair");
+
+let credentials = null;
+let pairing = null;
+let sequence = 0;
+let target = { status: "idle", generation: 0, label: "" };
+let devicesKey = "";
+let inboxId = null;
+let inbox = [];
+let paired = false;
+let online = false;
+let syncing = false;
+let composing = false;
+let editTimer = 0;
+let committed = "";
+let pending = null;
+let busy = false;
+let inDoubt = false;
+let claim = "";
+
+const touchpad = window.createTouchpad({
+  send(frame) {
+    if (!credentials) return Promise.resolve({ ok: false, error: "pointer_disabled" });
+    return exchange("/api/session", credentials, { ...frame, request: id() });
+  },
+});
+
+const messages = {
+  target_changed: "电脑光标已切换，草稿还在。确认当前输入位置后再发送。",
+  no_device: "这个设备已移除，请重新选择。",
+  ime_inactive: "请把电脑光标放进输入框，再用 Win + 空格切到「跨设备打字」。",
+  ime_rejected: "此输入位置暂未接收文字。请点一下目标输入框后重试，也可改发收件箱。",
+  ime_unknown: "电脑尚未确认写入结果。请在电脑核对，再决定是否重发。",
+  invalid_text: "一次最多传输 4000 个字符。",
+  invite_used: "这个二维码已经使用，请扫描电脑上新的二维码。",
+  device_limit: "配对设备已达上限，请先在电脑移除一个设备。",
+  unauthorized: "连接已失效，请扫描电脑上的新二维码。",
+  stale: "这次发送状态已过期，请先核对目标应用。",
+};
+
+function storage(store, action, ...args) {
+  try {
+    return window[store][action](...args);
+  } catch {
+    return null;
+  }
+}
+
+function bytesAsText(bytes) {
+  return sodium.to_base64(bytes, sodium.base64_VARIANT_URLSAFE_NO_PADDING);
+}
+
+function bytesFromText(value) {
+  return sodium.from_base64(value, sodium.base64_VARIANT_URLSAFE_NO_PADDING);
+}
+
+function id() {
+  return bytesAsText(sodium.randombytes_buf(18));
+}
+
+function seal(payload, context, key) {
+  const nonce = sodium.randombytes_buf(24);
+  const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+    encode.encode(JSON.stringify(payload)), encode.encode(context), null, nonce, key,
+  );
+  const frame = new Uint8Array(24 + ciphertext.length);
+  frame.set(nonce);
+  frame.set(ciphertext, 24);
+  return bytesAsText(frame);
+}
+
+async function exchange(path, auth, payload) {
+  const context = `typing-bridge-v1:${path}:${auth.id}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+      body: JSON.stringify({ id: auth.id, data: seal(payload, context + ":request", auth.key) }),
+    });
+    if (response.status === 401) return { ok: false, error: "unauthorized" };
+    if (!response.ok) throw new Error("request failed");
+    const frame = bytesFromText((await response.json()).data);
+    const plaintext = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      null, frame.subarray(24), encode.encode(context + ":response"), frame.subarray(0, 24), auth.key,
+    );
+    const result = JSON.parse(decode.decode(plaintext));
+    if (result.request !== payload.request) throw new Error("reply did not match request");
+    return result;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function feedback(text, error = false) {
+  $("feedback").textContent = text;
+  $("feedback").dataset.error = String(error);
+}
+
+function connection(text, connected = false) {
+  $("connection").textContent = text;
+  $("connection").dataset.online = String(connected);
+}
+
+function showPairing(text, allowPair = Boolean(pairing)) {
+  paired = online = false;
+  clearTimeout(editTimer);
+  touchpad.settings(false);
+  $("workspace").hidden = true;
+  $("pairing").hidden = false;
+  $("pair-form").hidden = !allowPair;
+  $("pair-status").textContent = text;
+  connection("待连接");
+}
+
+function forgetDevice() {
+  credentials = null;
+  storage("localStorage", "removeItem", savedDevice);
+  showPairing(messages.unauthorized, false);
+}
+
+function acceptTarget(next) {
+  if (!next) return;
+  if (next.generation < target.generation) return;
+  if (next.generation !== target.generation) clearTimeout(editTimer);
+  target = next;
+  renderComposer();
+}
+
+function setDevices(devices) {
+  const signature = JSON.stringify(devices);
+  if (signature === devicesKey) return;
+  devicesKey = signature;
+  const previous = recipient.value || cursor;
+  const options = [["电脑光标", cursor], ...devices.map((device) => [
+    device.id === "desktop" ? "电脑收件箱" : device.name + (device.online ? "" : " · 离线"),
+    device.id,
+  ])];
+  recipient.replaceChildren(...options.map(([label, value]) => new Option(label, value)));
+  if (!options.some((option) => option[1] === previous) && previous !== cursor) {
+    recipient.value = "desktop";
+    feedback(messages.no_device, true);
+  } else {
+    recipient.value = previous;
+  }
+}
+
+function renderComposer() {
+  const insert = recipient.value === cursor;
+  const present = target.status === "ready";
+  const unsent = draft.value.startsWith(committed) ? draft.value.slice(committed.length) : "";
+  const hasText = draft.value.length > 0;
+  $("target-panel").hidden = !insert;
+  $("target-title").textContent = present ? target.label : "请在电脑选择「跨设备打字」输入法";
+  $("mode-label").hidden = !insert;
+  live.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
+  recipient.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
+  $("reset").disabled = busy || Boolean(pending) || !hasText;
+  $("clear-inbox").disabled = busy || Boolean(pending) || !online;
+  send.textContent = pending ? "重试上一条" : insert
+    ? (committed ? "写入剩余文字" : "写入电脑") : "发送文字";
+  send.disabled = busy || !online || (!pending && (
+    composing || inDoubt || !unsent || (insert ? !present : !unsent.trim())
+  ));
+}
+
+function renderInbox() {
+  const list = $("messages");
+  $("inbox-empty").hidden = inbox.length > 0;
+  $("clear-inbox").hidden = inbox.length === 0;
+  list.replaceChildren(...[...inbox].reverse().map((item) => {
+    const entry = document.createElement("li");
+    const header = document.createElement("header");
+    const label = document.createElement("span");
+    label.className = "subtle";
+    label.textContent = item.from + " · " + new Date(item.time * 1000).toLocaleTimeString([], {
+      hour: "2-digit", minute: "2-digit",
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "small";
+    copy.textContent = "复制";
+    copy.addEventListener("click", async () => {
+      copy.textContent = await copyText(item.text) ? "已复制" : "请长按文字复制";
+      setTimeout(() => { copy.textContent = "复制"; }, 1800);
+    });
+    const text = document.createElement("p");
+    text.textContent = item.text;
+    header.append(label, copy);
+    entry.append(header, text);
+    return entry;
+  }));
+}
+
+async function copyText(text) {
+  if (window.isSecureContext && navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* Older browsers can use the selected text below. */ }
+  }
+  const selection = document.createElement("textarea");
+  selection.value = text;
+  selection.readOnly = true;
+  selection.hidden = false;
+  selection.className = "clipboard-helper";
+  document.body.append(selection);
+  selection.select();
+  selection.setSelectionRange(0, text.length);
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch { /* The visible message remains selectable. */ }
+  selection.remove();
+  return copied;
+}
+
+async function sync() {
+  if (!credentials || syncing) return;
+  syncing = true;
+  try {
+    const result = await exchange("/api/session", credentials, { op: "sync", request: id(), inbox_id: inboxId });
+    if (!result.ok) {
+      if (result.error === "unauthorized") forgetDevice();
+      else throw new Error("sync failed");
+      return;
+    }
+    const wasOnline = online;
+    online = paired = true;
+    sequence = Math.max(sequence, result.seq);
+    setDevices(result.devices);
+    acceptTarget(result.target);
+    touchpad.settings(result.pointer, result.pointer_seq);
+    if (result.inbox !== null) {
+      inbox = result.inbox;
+      inboxId = result.inbox_id;
+      renderInbox();
+    }
+    $("pairing").hidden = true;
+    $("workspace").hidden = false;
+    connection(`${result.name} · 已连接`, true);
+    if (!wasOnline && draft.value) scheduleEdit();
+  } catch {
+    online = false;
+    touchpad.settings(false);
+    connection("正在重连");
+    if (!paired) {
+      $("pairing").hidden = false;
+      $("pair-form").hidden = true;
+      $("pair-status").textContent = "请确认电脑接收端在运行，且设备连接到同一 Wi-Fi。";
+    }
+  } finally {
+    syncing = false;
+    renderComposer();
+  }
+}
+
+function mutate(op, params = {}) {
+  return { op, ...params, request: id(), seq: ++sequence };
+}
+
+function scheduleEdit() {
+  clearTimeout(editTimer);
+  if (composing || busy || pending || inDoubt || !online || recipient.value !== cursor || target.status !== "ready") return;
+  const generation = target.generation;
+  editTimer = setTimeout(async () => {
+    if (composing || busy || pending || recipient.value !== cursor || target.status !== "ready"
+      || generation !== target.generation || !draft.value.startsWith(committed)) return;
+    if (live.checked && draft.value.length > committed.length) {
+      await queueSend(true);
+      return;
+    }
+    try {
+      const response = await exchange("/api/session", credentials, mutate("preview", {
+        text: draft.value.slice(committed.length), generation,
+      }));
+      if (!response.ok && response.error === "unauthorized") forgetDevice();
+    } catch { /* A preview can expire. Sending a draft has its own acknowledgement. */ }
+  }, live.checked ? 175 : 140);
+}
+
+function changed() {
+  if (!composing && !draft.value && !committed) {
+    resetDraft();
+    return;
+  }
+  if (!draft.value.startsWith(committed)) {
+    feedback("已上屏的文字请在电脑修改。清空后可以开始下一段。", true);
+  } else if (draft.value && recipient.value === cursor && target.status !== "ready") {
+    feedback(messages.ime_inactive);
+  } else if (!pending && !busy) {
+    feedback("");
+  }
+  renderComposer();
+  scheduleEdit();
+}
+
+function resetDraft(keepFeedback = false) {
+  clearTimeout(editTimer);
+  draft.value = "";
+  committed = "";
+  inDoubt = false;
+  if (!keepFeedback) feedback("");
+  if (online && target.status === "ready" && recipient.value === cursor) {
+    exchange("/api/session", credentials, mutate("preview", { text: "", generation: target.generation })).catch(() => {});
+  }
+  renderComposer();
+}
+
+async function queueSend(automatic = false) {
+  if (busy || !online || (composing && !pending) || inDoubt) return;
+  clearTimeout(editTimer);
+  if (!pending) {
+    const full = draft.value;
+    const insert = recipient.value === cursor;
+    if (!full.startsWith(committed)) return;
+    const text = full.slice(committed.length);
+    if (!text || (!insert && !text.trim())) return;
+    if (insert && target.status !== "ready") return;
+    const payload = insert ? mutate("insert", { text, generation: target.generation }) : mutate("relay", { text, to: recipient.value });
+    pending = { payload, full, automatic, insert };
+  }
+  const transaction = pending;
+  busy = true;
+  if (!transaction.automatic) draft.readOnly = true;
+  renderComposer();
+  let scheduleAgain = false;
+  try {
+    const result = await exchange("/api/session", credentials, transaction.payload);
+    pending = null;
+    acceptTarget(result.target);
+    if (result.ok) {
+      feedback(transaction.insert ? "已提交到电脑目标应用" : "已送到设备收件箱");
+      if (transaction.automatic || draft.value !== transaction.full) {
+        committed = transaction.full;
+        scheduleAgain = transaction.automatic && draft.value !== transaction.full;
+      } else {
+        resetDraft(true);
+      }
+    } else {
+      if (result.error === "unauthorized") forgetDevice();
+      inDoubt = result.error === "ime_unknown" || result.error === "stale";
+      feedback(messages[result.error] || "发送失败，草稿保留。", true);
+    }
+  } catch {
+    feedback("暂时无法确认结果。连接恢复后，点「重试上一条」。", true);
+  } finally {
+    busy = false;
+    draft.readOnly = false;
+    renderComposer();
+    if (scheduleAgain) scheduleEdit();
+  }
+}
+
+draft.addEventListener("compositionstart", () => {
+  composing = true;
+  clearTimeout(editTimer);
+  renderComposer();
+});
+draft.addEventListener("compositionend", () => {
+  composing = false;
+  changed();
+});
+draft.addEventListener("input", (event) => {
+  if (composing || event.isComposing) return;
+  changed();
+});
+recipient.addEventListener("change", () => {
+  if (recipient.value !== cursor && target.status === "ready") {
+    exchange("/api/session", credentials, mutate("preview", { text: "", generation: target.generation })).catch(() => {});
+  }
+  feedback("");
+  renderComposer();
+  scheduleEdit();
+});
+live.addEventListener("change", scheduleEdit);
+$("reset").addEventListener("click", () => resetDraft());
+send.addEventListener("click", () => queueSend());
+
+function showMode(mouse) {
+  $("keyboard-mode").setAttribute("aria-pressed", String(!mouse));
+  $("mouse-mode").setAttribute("aria-pressed", String(mouse));
+  $("keyboard-panel").hidden = mouse;
+  $("mouse-panel").hidden = !mouse;
+  touchpad.visible(mouse);
+  if (mouse) {
+    clearTimeout(editTimer);
+    draft.blur();
+  }
+}
+
+$("keyboard-mode").addEventListener("click", () => showMode(false));
+$("mouse-mode").addEventListener("click", () => showMode(true));
+
+$("clear-inbox").addEventListener("click", async () => {
+  if (pending || busy || !online) return;
+  clearTimeout(editTimer);
+  busy = true;
+  renderComposer();
+  try {
+    const result = await exchange("/api/session", credentials, mutate("clear"));
+    if (!result.ok) throw new Error("clear failed");
+    inbox = [];
+    inboxId = "";
+    renderInbox();
+  } catch {
+    feedback("暂时无法清空收件箱。", true);
+  } finally {
+    busy = false;
+    renderComposer();
+  }
+});
+
+$("pair-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("device-name").value.trim();
+  if (!pairing || !name) return;
+  $("pair-button").disabled = true;
+  try {
+    const result = await exchange("/api/join", pairing, { name, claim, request: id() });
+    if (!result.ok) {
+      $("pair-status").textContent = messages[result.error] || "配对失败，请重新扫码。";
+      return;
+    }
+    credentials = { id: result.id, key: bytesFromText(result.key) };
+    storage("localStorage", "setItem", savedDevice, JSON.stringify({ id: result.id, key: result.key }));
+    storage("sessionStorage", "removeItem", "typing-bridge-claim");
+    history.replaceState(null, "", location.pathname + location.search);
+    pairing = null;
+    await sync();
+  } catch {
+    $("pair-status").textContent = "连接暂时失败。确认两端在同一个 Wi-Fi 后重试。";
+  } finally {
+    $("pair-button").disabled = false;
+  }
+});
+
+async function start() {
+  await sodium.ready;
+  if (pairTicket) {
+    try {
+      const [ticket, secret] = pairTicket.split(".");
+      const key = bytesFromText(secret);
+      if (!ticket || key.length !== 32) throw new Error("invalid pairing ticket");
+      pairing = { id: ticket, key };
+      claim = storage("sessionStorage", "getItem", "typing-bridge-claim") || id();
+      storage("sessionStorage", "setItem", "typing-bridge-claim", claim);
+      showPairing("为这台手机或平板起个名字，方便选择发送目标。");
+    } catch {
+      showPairing("连接无效，请重新扫描电脑上的二维码。", false);
+    }
+  } else {
+    try {
+      const saved = JSON.parse(storage("localStorage", "getItem", savedDevice));
+      if (saved?.id && saved?.key) credentials = { id: saved.id, key: bytesFromText(saved.key) };
+    } catch { /* Pairing below can replace invalid local data. */ }
+    if (credentials) await sync();
+    else showPairing("请用手机或平板扫描电脑上的二维码。");
+  }
+  async function poll() {
+    await sync();
+    setTimeout(poll, 1100);
+  }
+  setTimeout(poll, 1100);
+}
+
+start().catch(() => showPairing("加密组件加载失败，请在系统浏览器里重新打开。", false));

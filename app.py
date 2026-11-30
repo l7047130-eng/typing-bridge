@@ -1,0 +1,85 @@
+"""Start the Windows receiver."""
+
+import argparse
+import ipaddress
+import socket
+import sys
+import threading
+
+from typing_http import TypingServer
+from typing_hub import Hub
+from typing_connections import Connections, https_origin
+
+
+def lan_address():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            # Selecting a route for an unconnected UDP datagram does not send one.
+            probe.connect(("1.1.1.1", 80))
+            address = probe.getsockname()[0]
+            if not address.startswith("127."):
+                return address
+        except OSError:
+            pass
+    try:
+        return next(
+            (entry[4][0] for entry in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+             if not entry[4][0].startswith(("127.", "169.254."))),
+            "127.0.0.1",
+        )
+    except OSError:
+        return "127.0.0.1"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="跨设备打字 Windows 接收端")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--address", type=ipaddress.IPv4Address, help="二维码显示的 Windows 局域网 IPv4 地址")
+    parser.add_argument("--public-url", help="跨网络模式使用已有的 HTTPS 反向代理地址")
+    args = parser.parse_args()
+    if sys.platform != "win32":
+        parser.exit(1, "接收端当前支持 Windows。\n")
+    if not 0 <= args.port <= 65535:
+        parser.error("--port 需要是 0 到 65535。")
+    if args.public_url:
+        try:
+            https_origin(args.public_url)
+        except ValueError as error:
+            parser.error(str(error))
+
+    import tkinter as tk
+    from tkinter import messagebox
+    from typing_desktop import ReceiverWindow
+    from typing_windows import dispatch_mouse, insert_text, read_target
+
+    root = tk.Tk()
+    root.withdraw()
+    hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse)
+    try:
+        server = TypingServer(("0.0.0.0", args.port), hub)
+    except OSError:
+        messagebox.showerror("跨设备打字", f"无法打开端口 {args.port}。可用 --port 指定其他端口。")
+        root.destroy()
+        return 1
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    connections = Connections(f"http://{args.address or lan_address()}:{server.server_port}", server, args.public_url)
+
+    def close_server():
+        hub.enable_pointer(False)
+        connections.close()
+        server.shutdown()
+        server.server_close()
+
+    try:
+        ReceiverWindow(root, hub, connections, close_server)
+        root.deiconify()
+        root.mainloop()
+    finally:
+        if worker.is_alive():
+            close_server()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#edf2f9">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101827">
+  <meta name="color-scheme" content="light dark">
+  <title>跨设备打字</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/sodium.js" defer></script>
+  <script src="/touchpad.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <h1>跨设备打字</h1>
+      <span id="connection" class="connection" role="status">连接中</span>
+    </header>
+
+    <section id="pairing" class="card pairing" hidden>
+      <h2 id="pair-title">连接设备</h2>
+      <p id="pair-status" class="subtle" role="status">请用手机或平板扫描电脑上的二维码。</p>
+      <form id="pair-form" hidden>
+        <label for="device-name">这台设备的名称</label>
+        <input id="device-name" maxlength="24" autocomplete="off" enterkeyhint="go" placeholder="例如 我的手机" required>
+        <button class="primary" id="pair-button" type="submit">连接</button>
+      </form>
+    </section>
+
+    <div id="workspace" hidden>
+      <nav class="modes" aria-label="使用模式">
+        <button id="keyboard-mode" type="button" aria-pressed="true" aria-controls="keyboard-panel">打字</button>
+        <button id="mouse-mode" type="button" aria-pressed="false" aria-controls="mouse-panel">触控板</button>
+      </nav>
+      <section id="keyboard-panel" class="card composer" aria-label="跨设备输入">
+        <label for="recipient" class="field-title">发送到</label>
+        <select id="recipient"></select>
+
+        <div class="target" id="target-panel">
+          <div>
+            <span class="subtle">电脑写入目标</span>
+            <strong id="target-title">请在电脑选择「跨设备打字」输入法</strong>
+          </div>
+        </div>
+
+        <label for="draft" class="field-title">输入文字</label>
+        <textarea id="draft" maxlength="4000" rows="5" placeholder="用你平时的输入法打字…" enterkeyhint="enter"></textarea>
+        <div class="actions">
+          <label id="mode-label" class="mode">
+            <input id="live" type="checkbox">
+            <span>选字后实时上屏</span>
+          </label>
+          <button type="button" id="reset" class="small">清空</button>
+          <button id="send" class="primary" type="button">写入电脑</button>
+        </div>
+        <p class="subtle feedback" id="feedback" role="status"></p>
+      </section>
+
+      <section id="mouse-panel" class="card touchpad" aria-labelledby="touchpad-title" hidden>
+        <header class="touchpad-head">
+          <h2 id="touchpad-title">电脑触控板</h2>
+          <span id="pad-status" class="subtle" role="status">请在电脑允许触控板</span>
+        </header>
+        <div id="touch-surface" class="touch-surface" role="region" aria-label="触控区域">
+          <span>单指移动或轻点，双指滚动或轻点右击</span>
+        </div>
+        <div class="mouse-actions">
+          <button id="left-click" type="button">左键</button>
+          <button id="right-click" type="button">右键</button>
+          <button id="drag" type="button" aria-pressed="false">按住拖动</button>
+        </div>
+      </section>
+
+      <section class="card received">
+        <header>
+          <h2>收到的文字</h2>
+          <button type="button" id="clear-inbox" class="small" hidden>清空</button>
+        </header>
+        <p id="inbox-empty" class="subtle">其他设备发来的文字会出现在这里。</p>
+        <ul id="messages"></ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
