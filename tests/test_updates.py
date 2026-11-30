@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from typing_updates import INSTALLER, MANIFEST, RELEASE_PAGE, RELEASES, VERSION, Update, UpdateError
-from typing_updates import asset_response, check_update, download_update, release_download
+from typing_updates import asset_response, check_update, clear_update_cache, download_update, release_download
 
 
 class UpdateTests(TestCase):
@@ -72,3 +72,19 @@ class UpdateTests(TestCase):
                 self.assertEqual(installer.read_bytes(), self.payload)
                 self.assertEqual(installer.suffix, ".exe")
                 self.assertEqual(list(folder.iterdir()), [installer])
+
+    def test_update_replaces_one_installer_and_prunes_legacy_downloads(self):
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            legacy = folder / "TypingBridge-1.3.0-0123456789ab-Setup.exe"
+            legacy.write_bytes(b"old installer")
+            untouched = folder / "notes.txt"
+            untouched.write_text("keep", encoding="utf-8")
+            with patch("typing_updates.asset_response", return_value=BytesIO(self.payload)):
+                installer = download_update(self.update, folder)
+            self.assertEqual(installer.name, INSTALLER)
+            self.assertEqual(set(folder.iterdir()), {installer, untouched})
+            clear_update_cache(folder, before=0)
+            self.assertTrue(installer.exists())
+            clear_update_cache(folder)
+            self.assertEqual(list(folder.iterdir()), [untouched])

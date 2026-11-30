@@ -6,9 +6,11 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -21,7 +23,9 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -33,13 +37,19 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class FloatingInputService extends Service {
     static final String ORIGIN = "typingbridge.origin";
@@ -47,19 +57,26 @@ public final class FloatingInputService extends Service {
     private static final String CHANNEL = "typingbridge-floating";
     private static final int NOTICE = 63;
     private static final String LIVE = "window.typingBridgeLive";
+    private static final int BALL_SIZE = 48;
+    private static final int CONTROL_HEIGHT = 44;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WindowManager manager;
     private WindowManager.LayoutParams layout;
     private FrameLayout root;
-    private TextView ball;
-    private TextView status;
+    private ImageButton ball;
+    private ScrollView panel;
     private TextView submit;
+    private final List<TextView> arrows = new ArrayList<>();
     private EditText editor;
     private WebView page;
     private boolean expanded;
     private boolean applyingReset;
     private boolean retry;
+    private boolean canSubmit;
+    private SharedPreferences position;
+    private int anchorX;
+    private int anchorY;
     private int reset = -1;
     private int deletes;
     private int revision;
@@ -95,11 +112,14 @@ public final class FloatingInputService extends Service {
 
     private void setup(ServerAddress address) {
         manager = getSystemService(WindowManager.class);
-        layout = new WindowManager.LayoutParams(dp(48), dp(48), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        position = getSharedPreferences("floating-position", MODE_PRIVATE);
+        anchorX = position.getInt("x", screenSize().x - dp(BALL_SIZE + 6));
+        anchorY = position.getInt("y", dp(110));
+        layout = new WindowManager.LayoutParams(dp(BALL_SIZE), dp(BALL_SIZE), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
-        layout.gravity = Gravity.TOP | Gravity.END;
-        layout.y = dp(110);
+        layout.gravity = Gravity.TOP | Gravity.LEFT;
+        updateLayout();
         root = new FrameLayout(this);
         root.setBackground(shape(Color.rgb(32, 43, 100), dp(24)));
         root.setClipToOutline(true);
@@ -152,6 +172,9 @@ public final class FloatingInputService extends Service {
                         scheduleInput();
                         return handled;
                     }
+                    @Override public boolean performEditorAction(int action) {
+                        return commitText("\n", 1);
+                    }
                 };
             }
             @Override public void onWindowFocusChanged(boolean focused) {
@@ -170,7 +193,8 @@ public final class FloatingInputService extends Service {
             }
         };
         editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        editor.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        editor.setImeOptions(EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         editor.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4000)});
         editor.setAlpha(0);
         editor.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -185,33 +209,31 @@ public final class FloatingInputService extends Service {
         root.addView(editor, new FrameLayout.LayoutParams(dp(100), dp(42), Gravity.START));
         editor.setVisibility(View.GONE);
 
-        status = label("", 13);
-        status.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        status.setPadding(dp(11), 0, dp(97), 0);
-        status.setOnClickListener(view -> {
-            if (retry) evaluate(LIVE + "?.retry()", null);
-        });
-        status.setVisibility(View.GONE);
-        root.addView(status, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        arrows.clear();
+        arrows.add(addControl(controls, "↑", "上移光标", () -> pressComputerKey("up")));
+        arrows.add(addControl(controls, "↓", "下移光标", () -> pressComputerKey("down")));
+        arrows.add(addControl(controls, "←", "左移光标", () -> pressComputerKey("left")));
+        arrows.add(addControl(controls, "→", "右移光标", () -> pressComputerKey("right")));
+        submit = addControl(controls, "➤", "发送，在电脑按回车", () -> pressComputerKey(null));
+        addControl(controls, "−", "收起悬浮球", () -> expand(false));
+        addControl(controls, "×", "关闭悬浮球", this::stopSelf);
+        panel = new ScrollView(this);
+        panel.setVerticalScrollBarEnabled(false);
+        panel.addView(controls);
+        panel.setVisibility(View.GONE);
+        root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
 
-        submit = label("发送", 14);
-        submit.setContentDescription("发送，在电脑按回车");
-        submit.setFocusable(false);
-        submit.setEnabled(false);
-        submit.setVisibility(View.GONE);
-        submit.setOnClickListener(view -> submitText());
-        FrameLayout.LayoutParams sendLayout = new FrameLayout.LayoutParams(dp(49), -1, Gravity.END);
-        sendLayout.setMarginEnd(dp(48));
-        root.addView(submit, sendLayout);
-
-        ball = label("⌨", 20);
+        ball = new ImageButton(this);
+        ball.setImageResource(R.drawable.ic_typingbridge);
+        ball.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        ball.setPadding(dp(6), dp(6), dp(6), dp(6));
+        ball.setBackgroundColor(Color.TRANSPARENT);
         ball.setContentDescription("打开电脑输入");
-        ball.setOnClickListener(view -> expand(!expanded));
-        ball.setOnLongClickListener(view -> {
-            stopSelf();
-            return true;
-        });
-        root.addView(ball, new FrameLayout.LayoutParams(dp(48), -1, Gravity.END));
+        ball.setOnClickListener(view -> expand(true));
+        handleBallDrag();
+        root.addView(ball, new FrameLayout.LayoutParams(-1, -1));
         manager.addView(root, layout);
         page.loadUrl(address.origin.toASCIIString() + "?floating=1");
     }
@@ -239,7 +261,6 @@ public final class FloatingInputService extends Service {
             send.run();
         }
         expanded = open;
-        layout.width = dp(open ? 228 : 48);
         layout.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | (open ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
@@ -247,15 +268,11 @@ public final class FloatingInputService extends Service {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(editor.getWindowToken(), 0);
             editor.clearFocus();
         }
-        manager.updateViewLayout(root, layout);
-        status.setVisibility(open ? View.VISIBLE : View.GONE);
-        submit.setVisibility(open ? View.VISIBLE : View.GONE);
-        submit.setEnabled(false);
+        updateLayout();
+        panel.setVisibility(open ? View.VISIBLE : View.GONE);
+        ball.setVisibility(open ? View.GONE : View.VISIBLE);
         editor.setVisibility(open ? View.VISIBLE : View.GONE);
-        ball.setText(open ? "×" : "⌨");
-        ball.setContentDescription(open ? "收起电脑输入" : "打开电脑输入");
         if (open) {
-            status.setText("正在连接…");
             evaluate(LIVE + "?.resume(); " + LIVE + "?.state() ?? null", this::render);
             editor.requestFocus();
             editor.postDelayed(this::showKeyboard, 120);
@@ -271,16 +288,27 @@ public final class FloatingInputService extends Service {
         }
     }
 
-    private void submitText() {
+    private void pressComputerKey(String direction) {
+        if (direction == null && retry) {
+            evaluate(LIVE + "?.retry()", null);
+            return;
+        }
+        if (!canSubmit) {
+            Toast.makeText(this, "请先连接电脑并选好输入位置", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (BaseInputConnection.getComposingSpanStart(editor.getText()) >= 0) {
-            status.setText("请先在键盘选字");
+            Toast.makeText(this, "请先在键盘选字", Toast.LENGTH_SHORT).show();
             return;
         }
         handler.removeCallbacks(send);
         send.run();
-        submit.setEnabled(false);
-        evaluate(LIVE + "?.submit(" + reset + ")", accepted -> {
-            if (expanded && !"true".equals(accepted)) status.setText("同步完成后可发送");
+        canSubmit = false;
+        String command = direction == null ? "?.submit(" : "?.arrow(" + JSONObject.quote(direction) + ",";
+        evaluate(LIVE + command + reset + ")", accepted -> {
+            if (expanded && !"true".equals(accepted)) {
+                Toast.makeText(this, "文字同步完成后可操作", Toast.LENGTH_SHORT).show();
+            }
         });
     }
 
@@ -302,18 +330,11 @@ public final class FloatingInputService extends Service {
                 clearEditor();
             }
             retry = state.optBoolean("retry");
-            submit.setEnabled(state.optBoolean("canSubmit"));
-            submit.setAlpha(submit.isEnabled() ? 1 : .55f);
-            String message = state.optString("message");
-            if (retry) message = "点此重试上一操作";
-            else if (message.isEmpty()) {
-                if (!state.optBoolean("paired")) message = "配对失效，请回应用重连";
-                else if (!state.optBoolean("online")) message = "正在重连电脑";
-                else if (!state.optBoolean("ready")) message = "在电脑点一下输入位置";
-                else if (editor.length() >= 4000) message = "收起再点开，继续输入";
-                else message = "在电脑屏幕查看输入";
-            }
-            status.setText(message);
+            canSubmit = state.optBoolean("canSubmit");
+            for (TextView arrow : arrows) arrow.setAlpha(canSubmit ? 1 : .5f);
+            submit.setAlpha(canSubmit || retry ? 1 : .5f);
+            submit.setText(retry ? "↻" : "➤");
+            submit.setContentDescription(retry ? "重试上一操作" : "发送，在电脑按回车");
         } catch (JSONException ignored) {
             // A replaced or loading page can return an incomplete state.
         }
@@ -351,13 +372,83 @@ public final class FloatingInputService extends Service {
         if (page != null) page.evaluateJavascript(source, callback);
     }
 
-    private TextView label(String text, int size) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextColor(Color.WHITE);
-        view.setTextSize(size);
-        view.setGravity(Gravity.CENTER);
-        return view;
+    private TextView addControl(LinearLayout parent, String icon, String description, Runnable action) {
+        TextView control = new TextView(this);
+        control.setText(icon);
+        control.setTextColor(Color.WHITE);
+        control.setTextSize(21);
+        control.setGravity(Gravity.CENTER);
+        control.setContentDescription(description);
+        control.setTooltipText(description);
+        control.setOnClickListener(view -> action.run());
+        parent.addView(control, new LinearLayout.LayoutParams(-1, dp(CONTROL_HEIGHT)));
+        return control;
+    }
+
+    private void handleBallDrag() {
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        ball.setOnTouchListener(new View.OnTouchListener() {
+            private float x, y;
+            private int originX, originY;
+            private boolean dragging;
+
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        x = event.getRawX();
+                        y = event.getRawY();
+                        originX = layout.x;
+                        originY = layout.y;
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = event.getRawX() - x;
+                        float dy = event.getRawY() - y;
+                        if (dragging || Math.hypot(dx, dy) >= slop) {
+                            dragging = true;
+                            anchorX = originX + Math.round(dx);
+                            anchorY = originY + Math.round(dy);
+                            updateLayout();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (dragging) {
+                            anchorX = layout.x;
+                            anchorY = layout.y;
+                            position.edit().putInt("x", anchorX).putInt("y", anchorY).apply();
+                        } else if (event.getActionMasked() == MotionEvent.ACTION_UP
+                                && event.getEventTime() - event.getDownTime() < ViewConfiguration.getLongPressTimeout()) {
+                            view.performClick();
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private Point screenSize() {
+        Point size = new Point();
+        manager.getDefaultDisplay().getSize(size);
+        return size;
+    }
+
+    private void updateLayout() {
+        Point size = screenSize();
+        int availableHeight = expanded ? size.y / 2 : size.y;
+        layout.width = dp(BALL_SIZE);
+        layout.height = expanded ? Math.min(availableHeight, dp(CONTROL_HEIGHT * 7)) : dp(BALL_SIZE);
+        layout.x = Math.max(0, Math.min(anchorX, size.x - layout.width));
+        layout.y = Math.max(0, Math.min(anchorY, availableHeight - layout.height));
+        if (root != null && root.isAttachedToWindow()) manager.updateViewLayout(root, layout);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (root != null) updateLayout();
     }
 
     private GradientDrawable shape(int color, int radius) {
@@ -374,6 +465,7 @@ public final class FloatingInputService extends Service {
     private void removeWindow() {
         handler.removeCallbacksAndMessages(null);
         expanded = false;
+        retry = canSubmit = false;
         reset = -1;
         revision++;
         deletes = 0;

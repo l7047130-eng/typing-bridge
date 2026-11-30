@@ -9,6 +9,7 @@ from typing_hub import HubError, Target
 
 user32 = c.WinDLL("user32", use_last_error=True)
 UPTR = c.c_size_t
+ARROWS = {"left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28}
 
 
 class GUIThreadInfo(c.Structure):
@@ -91,16 +92,25 @@ def key_event(key=0, scan=0, flags=0):
     return Input(1, InputData(keyboard=KeyboardInput(key, scan, flags, 0, 0)))
 
 
-def edit_text(target, delete, text, enter=False):
+def key_press(key, flags=0):
+    return (key_event(key=key, flags=flags), key_event(key=key, flags=flags | 2))
+
+
+def edit_text(target, delete, text, enter=False, arrow=None):
     events = []
     for _ in range(delete):
-        events.extend((key_event(key=8), key_event(key=8, flags=2)))
-    encoded = text.replace("\n", "\r").encode("utf-16-le")
+        events.extend(key_press(8))
+    encoded = text.encode("utf-16-le")
     for offset in range(0, len(encoded), 2):
         unit = int.from_bytes(encoded[offset:offset + 2], "little")
-        events.extend((key_event(scan=unit, flags=4), key_event(scan=unit, flags=6)))
+        if unit == 10:
+            events.extend((key_event(key=0x10), *key_press(13), key_event(key=0x10, flags=2)))
+        else:
+            events.extend((key_event(scan=unit, flags=4), key_event(scan=unit, flags=6)))
     if enter:
-        events.extend((key_event(key=13), key_event(key=13, flags=2)))
+        events.extend(key_press(13))
+    if arrow:
+        events.extend(key_press(ARROWS[arrow], flags=1))
     if not events:
         return
     batch = (Input * len(events))(*events)
@@ -112,8 +122,16 @@ def edit_text(target, delete, text, enter=False):
     if sent == 0:
         raise HubError("ime_rejected")
     if sent != len(events):
-        if sent % 2:
-            release = events[sent]
+        held = {}
+        for event in events[:sent]:
+            key = event.keyboard
+            identity = (key.key, key.scan, key.flags & ~2)
+            if key.flags & 2:
+                held.pop(identity, None)
+            else:
+                held[identity] = None
+        for vk, scan, flags in reversed(held):
+            release = key_event(vk, scan, flags | 2)
             send_input(1, c.byref(release), c.sizeof(Input))
         raise HubError("ime_unknown")
 

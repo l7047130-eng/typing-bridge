@@ -151,6 +151,8 @@ def main():
             assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
             phone.goto(address + "?android=1")
+            expect(phone.locator("#keyboard-panel")).to_be_visible()
+            phone.goto(address + "?view=touchpad")
             expect(phone.locator("#mouse-panel")).to_be_visible()
             expect(phone.locator("#keyboard-panel")).to_be_hidden()
             hub.enable_pointer(False)
@@ -194,6 +196,14 @@ def main():
                 return keyboard.submit(version) && !keyboard.submit(version);
             }""")
             wait_for(lambda: edits[-1] == (second, 0, "发送测试", True))
+            phone.wait_for_function("window.typingBridgeLive.state().canSubmit")
+            assert phone.evaluate("""() => {
+                const keyboard = window.typingBridgeLive;
+                const version = keyboard.state().reset;
+                keyboard.input("第一行\\n第二行", 0, version);
+                return keyboard.arrow("up", version);
+            }""")
+            wait_for(lambda: edits[-1] == (second, 0, "第一行\n第二行", False, "up"))
             print("PASS | composition, live edits and deletion via floating input, caret following, relay and touchpad")
             browser.close()
     finally:

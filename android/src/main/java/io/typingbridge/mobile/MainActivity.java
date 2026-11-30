@@ -160,7 +160,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
             addSpace(page, 19);
             page.addView(button("触控板 · 打开上次连接", false, () -> {
                 try {
-                    showConnection(ServerAddress.parse(last, false));
+                    showConnection(ServerAddress.parse(last, false), false, true);
                 } catch (URISyntaxException error) {
                     status.setText(error.getReason());
                 }
@@ -182,6 +182,10 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     }
 
     private void showConnection(ServerAddress connection, boolean recognized) {
+        showConnection(connection, recognized, false);
+    }
+
+    private void showConnection(ServerAddress connection, boolean recognized, boolean touchpad) {
         stopService(new Intent(this, FloatingInputService.class));
         scanning = false;
         scanPage = null;
@@ -262,8 +266,9 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         holder.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(holder);
-        web.loadUrl(Uri.parse(connection.page.toASCIIString()).buildUpon()
-                .appendQueryParameter("android", "1").build().toString());
+        Uri.Builder page = Uri.parse(connection.page.toASCIIString()).buildUpon();
+        if (touchpad) page.appendQueryParameter("view", "touchpad");
+        web.loadUrl(page.build().toString());
     }
 
     private void requestFloatingInput(ServerAddress connection, TextView status) {
@@ -294,7 +299,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     private void launchFloatingInput(String origin) {
         try {
             startForegroundService(new Intent(this, FloatingInputService.class).putExtra(FloatingInputService.ORIGIN, origin));
-            showHome("悬浮球已开启。轻点输入，长按关闭。");
+            showHome("悬浮球已开启。轻点展开，拖动可移动。");
             moveTaskToBack(true);
         } catch (RuntimeException error) {
             showHome("无法开启悬浮球，请检查系统悬浮窗权限后重试。");

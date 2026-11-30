@@ -11,7 +11,7 @@ const cursor = "cursor";
 const savedDevice = "typing-bridge-session";
 const pairTicket = new URLSearchParams(location.hash.slice(1)).get("pair");
 const floating = new URLSearchParams(location.search).get("floating") === "1";
-const androidShell = new URLSearchParams(location.search).get("android") === "1";
+const initialTouchpad = new URLSearchParams(location.search).get("view") === "touchpad";
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 
 let credentials = null;
@@ -349,7 +349,7 @@ function canSubmit() {
   return floating && online && !pending && !busy && !inDoubt && target.status === "ready";
 }
 
-async function queueSend(automatic = false, enter = false) {
+async function queueSend(automatic = false, enter = false, arrow = null) {
   if (busy || !online || (composing && !pending) || inDoubt) return;
   clearTimeout(editTimer);
   if (!pending) {
@@ -359,11 +359,11 @@ async function queueSend(automatic = false, enter = false) {
     const deletes = editing ? extraDeletes : 0;
     const delta = editing ? liveDelta(committed, full) : { text: full, delete: 0 };
     delta.delete += deletes;
-    if ((!delta.text && !delta.delete && !enter) || (!insert && !delta.text.trim())) return;
+    if ((!delta.text && !delta.delete && !enter && !arrow) || (!insert && !delta.text.trim())) return;
     if (insert && target.status !== "ready") return;
-    const payload = insert ? mutate(editing ? "edit" : "insert", { ...delta, enter, generation: target.generation })
+    const payload = insert ? mutate(editing ? "edit" : "insert", { ...delta, enter, arrow, generation: target.generation })
       : mutate("relay", { text: delta.text, to: recipient.value });
-    pending = { payload, full, automatic, insert, editing, deletes, enter, version: resetVersion };
+    pending = { payload, full, automatic, insert, editing, deletes, enter, arrow, version: resetVersion };
   }
   const transaction = pending;
   busy = true;
@@ -382,7 +382,7 @@ async function queueSend(automatic = false, enter = false) {
           extraDeletes = Math.max(0, extraDeletes - transaction.deletes);
         }
         scheduleAgain = draft.value !== committed || extraDeletes > 0;
-        if (transaction.enter && !scheduleAgain) discardLive();
+        if ((transaction.enter || transaction.arrow) && !scheduleAgain) discardLive();
       } else {
         resetDraft(true);
       }
@@ -452,6 +452,11 @@ window.typingBridgeLive = {
     queueSend(true, true);
     return true;
   },
+  arrow(direction, version) {
+    if (version !== resetVersion || !canSubmit() || !["up", "down", "left", "right"].includes(direction)) return false;
+    queueSend(true, false, direction);
+    return true;
+  },
   retry() {
     if (floating && pending) queueSend(true);
   },
@@ -471,10 +476,7 @@ function showMode(mouse) {
 
 $("keyboard-mode").addEventListener("click", () => showMode(false));
 $("mouse-mode").addEventListener("click", () => showMode(true));
-if (androidShell) {
-  $("keyboard-mode").hidden = true;
-  showMode(true);
-}
+if (initialTouchpad) showMode(true);
 
 $("clear-inbox").addEventListener("click", async () => {
   if (pending || busy || !online) return;

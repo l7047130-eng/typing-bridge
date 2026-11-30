@@ -17,8 +17,9 @@ class WindowsInputTests(unittest.TestCase):
             self.assertEqual(size, 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
             keys = [(event.kind, event.keyboard.key, event.keyboard.scan, event.keyboard.flags) for event in data]
             self.assertEqual(keys[:2], [(1, 8, 0, 0), (1, 8, 0, 2)])
-            units = [ord("中"), 0xD83D, 0xDE42, 13]
-            self.assertEqual(keys[2:], [(1, 0, char, flag) for char in units for flag in (4, 6)])
+            units = [ord("中"), 0xD83D, 0xDE42]
+            self.assertEqual(keys[2:-4], [(1, 0, char, flag) for char in units for flag in (4, 6)])
+            self.assertEqual(keys[-4:], [(1, 16, 0, 0), (1, 13, 0, 0), (1, 13, 0, 2), (1, 16, 0, 2)])
             return count
         with patch.object(windows, "read_target", return_value=target), \
                 patch.object(windows, "key_state", return_value=0), \
@@ -53,6 +54,32 @@ class WindowsInputTests(unittest.TestCase):
             with self.assertRaisesRegex(HubError, "modifier_held"):
                 windows.edit_text(target, 1, "")
             send.assert_not_called()
+
+    def test_arrow_uses_extended_key_events(self):
+        target = Target(3, 4, 5, "编辑器")
+        def capture(count, data, size):
+            self.assertEqual([(event.keyboard.key, event.keyboard.flags) for event in data], [(0x25, 1), (0x25, 3)])
+            return count
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture):
+            windows.edit_text(target, 0, "", arrow="left")
+
+    def test_partial_newline_releases_enter_and_shift(self):
+        target = Target(3, 4, 5, "编辑器")
+        releases = []
+        def capture(count, data, size):
+            if count == 4:
+                return 2
+            key = ctypes.cast(data, ctypes.POINTER(windows.Input)).contents.keyboard
+            releases.append((key.key, key.flags))
+            return count
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture):
+            with self.assertRaisesRegex(HubError, "ime_unknown"):
+                windows.edit_text(target, 0, "\n")
+        self.assertEqual(releases, [(13, 2), (16, 2)])
 
     def test_mouse_native_abi_scroll_and_releases(self):
         def capture(count, data, size):

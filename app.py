@@ -5,11 +5,13 @@ import ipaddress
 import socket
 import sys
 import threading
+import time
 
 from typing_http import TypingServer
 from typing_hub import Hub
 from typing_connections import Connections, https_origin
 from typing_settings import HttpsSettings
+from typing_updates import clear_update_cache
 
 
 LAN_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -62,6 +64,10 @@ def main():
     root = tk.Tk()
     root.withdraw()
     https_settings = HttpsSettings(override=args.public_url)
+    update_cache = https_settings.path.parent / "updates"
+    started = time.time()
+    root.after(6000, lambda: clear_update_cache(update_cache, before=started))
+    root.after(30000, lambda: clear_update_cache(update_cache, before=started))
     hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse, edit_text=edit_text)
     hub.enable_pointer(https_settings.pointer_allowed)
     try:

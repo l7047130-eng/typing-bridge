@@ -36,10 +36,20 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "TypingBridge"
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom ShowInstallOptions
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "打开跨设备打字"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchReceiver
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function LaunchReceiver
+  ; Ask the interactive Explorer session to launch the receiver without elevation.
+  System::Call 'kernel32::SetEnvironmentVariableW(w "TYPINGBRIDGE_RESTART_EXE", w "$INSTDIR\TypingBridge.exe") i'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$shell = New-Object -ComObject Shell.Application; $$hwnd = 0; $$desktop = $$shell.Windows().FindWindowSW(0, 0, 8, [ref]$$hwnd, 1); $$desktop.Document.Application.ShellExecute($$env:TYPINGBRIDGE_RESTART_EXE)"'
+  Pop $0
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${IsNativeAMD64}
@@ -130,7 +140,7 @@ FunctionEnd
 Section "安装" Main
   !insertmacro RemoveLegacyIme
   SetOutPath "$INSTDIR"
-  SetOverwrite ifnewer
+  SetOverwrite on
   File /r "${PAYLOAD}\*"
 
   SetOutPath "${SYSTEM_DIR}"

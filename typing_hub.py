@@ -272,16 +272,20 @@ class Hub:
             return
         delete = body.get("delete", 0) if op == "edit" else 0
         enter = body.get("enter", False) if op == "edit" else False
-        if type(delete) is not int or not 0 <= delete <= MAX_TEXT or type(enter) is not bool:
+        arrow = body.get("arrow") if op == "edit" else None
+        if (type(delete) is not int or not 0 <= delete <= MAX_TEXT or type(enter) is not bool
+                or arrow not in (None, "up", "down", "left", "right") or (enter and arrow is not None)):
             raise HubError("invalid")
-        if not text and not delete and not enter:
+        if not text and not delete and not enter and arrow is None:
             raise HubError("empty")
         # The platform rechecks the foreground immediately before sending one batch.
         try:
-            if delete or enter:
+            if delete or enter or arrow is not None:
                 if self.edit_text is None:
                     raise HubError("invalid")
-                if enter:
+                if arrow is not None:
+                    self.edit_text(self.target, delete, text, False, arrow)
+                elif enter:
                     self.edit_text(self.target, delete, text, True)
                 else:
                     self.edit_text(self.target, delete, text)

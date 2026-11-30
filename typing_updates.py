@@ -6,13 +6,14 @@ from http.client import HTTPException
 import json
 from pathlib import Path
 import re
+import time
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 RELEASES = "https://github.com/l7047130-eng/typing-bridge/releases"
 RELEASE_PAGE = f"{RELEASES}/latest"
 MANIFEST = "TypingBridge-Update.json"
@@ -103,15 +104,35 @@ def asset_response(update):
     return release_download(f"{RELEASES}/download/v{update.version}/{INSTALLER}", INSTALLER)
 
 
+def clear_update_cache(folder, keep=None, before=None):
+    try:
+        paths = list(folder.iterdir())
+    except OSError:
+        return
+    for path in paths:
+        installer = path.name == INSTALLER or re.fullmatch(r"TypingBridge-[0-9.]+-[a-f0-9]{12}-Setup\.exe", path.name)
+        try:
+            if path == keep or not path.is_file():
+                continue
+            modified = path.stat().st_mtime
+            stale_download = (re.fullmatch(r"(?:tmp|typingbridge-)[a-z0-9_]{8}\.download", path.name)
+                              and modified < time.time() - 24 * 3600)
+            if (installer and (before is None or modified <= before)) or stale_download:
+                path.unlink(missing_ok=True)
+        except OSError:
+            # The installer may still be exiting after relaunching the receiver.
+            pass
+
+
 def download_update(update, folder):
     folder.mkdir(parents=True, exist_ok=True)
-    destination = folder / f"TypingBridge-{update.version}-{update.digest[:12]}-Setup.exe"
+    destination = folder / INSTALLER
     digest = hashlib.sha256()
     received = 0
     pending = None
     try:
         with asset_response(update) as source:
-            with NamedTemporaryFile(dir=folder, suffix=".download", delete=False) as output:
+            with NamedTemporaryFile(dir=folder, prefix="typingbridge-", suffix=".download", delete=False) as output:
                 pending = Path(output.name)
                 while chunk := source.read(64 * 1024):
                     received += len(chunk)
@@ -122,6 +143,7 @@ def download_update(update, folder):
         if received != update.size or digest.hexdigest() != update.digest:
             raise UpdateError("安装包校验失败。请重新下载。")
         pending.replace(destination)
+        clear_update_cache(folder, keep=destination)
         return destination
     except HTTPError as error:
         error.close()

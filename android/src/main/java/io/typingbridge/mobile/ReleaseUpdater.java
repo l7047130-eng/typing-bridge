@@ -131,9 +131,20 @@ final class ReleaseUpdater {
             validatePackage(context, pending);
             File destination = new File(folder, "update-" + update.digest + ".apk");
             if (!pending.renameTo(destination)) throw new UpdateFailure("无法保存已验证的安装包。");
+            clearUpdateCache(context, destination);
             return destination;
         } finally {
             pending.delete();
+        }
+    }
+
+    static void clearUpdateCache(Context context, File keep) {
+        File folder = new File(context.getCacheDir(), "updates");
+        File[] packages = folder.listFiles((directory, name) -> name.matches("update-[a-f0-9]{64}\\.apk")
+                || (keep == null && name.matches("download-[0-9]+\\.apk")));
+        if (packages == null) return;
+        for (File file : packages) {
+            if (!file.equals(keep)) file.delete();
         }
     }
 

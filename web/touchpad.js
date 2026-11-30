@@ -17,6 +17,7 @@ window.createTouchpad = function createTouchpad(actions) {
   let dragging = false;
   let busy = false;
   let timer = 0;
+  let waitingForHeartbeat = false;
   let sequence = 0;
   let dirty = false;
 
@@ -32,8 +33,11 @@ window.createTouchpad = function createTouchpad(actions) {
       : fault || "已启用";
   }
 
-  function schedule(delay = 28) {
-    if (!timer && !busy) timer = setTimeout(flush, delay);
+  function schedule(delay = 0) {
+    if (busy || (timer && (!waitingForHeartbeat || delay))) return;
+    clearTimeout(timer);
+    waitingForHeartbeat = delay > 0;
+    timer = setTimeout(flush, delay);
   }
 
   async function flush() {
@@ -84,9 +88,7 @@ window.createTouchpad = function createTouchpad(actions) {
     if (release && dragging) {
       dragging = false;
       dirty = true;
-      clearTimeout(timer);
-      timer = 0;
-      schedule(0);
+      schedule();
     }
   }
 
@@ -172,9 +174,7 @@ window.createTouchpad = function createTouchpad(actions) {
     taps.length = 0;
     dirty = true;
     controls();
-    clearTimeout(timer);
-    timer = 0;
-    schedule(0);
+    schedule();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopGesture(true);

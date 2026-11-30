@@ -98,6 +98,8 @@ class TypingServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "TypingBridge/1"
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def log_message(self, *_):
         pass
@@ -106,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -113,16 +117,20 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         )
-        self.end_headers()
         try:
+            self.end_headers()
             self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def json(self, status, payload):
         self.respond(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
 
     def do_GET(self):
+        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") not in (None, "0"):
+            self.close_connection = True
+            self.json(400, {"error": "invalid"})
+            return
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
             self.json(200, {"receiver": self.server.instance_id})
@@ -137,20 +145,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path
         if path not in {"/api/join", "/api/session"}:
+            self.close_connection = True
             self.json(404, {"error": "not_found"})
             return
         origin = self.headers.get("Origin")
         if not self.server.accepts_origin(origin, self.headers.get("Host", "")):
+            self.close_connection = True
             self.json(403, {"error": "invalid_origin"})
             return
         if self.headers.get_content_type() != "application/json":
+            self.close_connection = True
             self.json(415, {"error": "invalid"})
             return
         hub = self.server.hub
         joining = path == "/api/join"
         try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                raise ValueError("invalid request framing")
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_REQUEST:
+                self.close_connection = True
                 self.json(413, {"error": "invalid"})
                 return
             outer = json.loads(self.rfile.read(length))
@@ -167,6 +181,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(request, str) or not ID_PATTERN.fullmatch(request):
                 raise ValueError("invalid request")
         except (KeyError, TypeError, ValueError, CryptoError, socket.timeout):
+            self.close_connection = True
             self.json(400, {"error": "invalid"})
             return
         try:
