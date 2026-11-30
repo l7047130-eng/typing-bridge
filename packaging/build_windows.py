@@ -1,6 +1,7 @@
 """Freeze the Windows receiver and compile the installable EXE."""
 
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -63,6 +64,7 @@ def main():
     build_payload(bundle, uninstall)
     variables = {
         "APP_ICON": icon, "PAYLOAD": bundle, "UNINSTALL_PAYLOAD": uninstall, "ROOT": ROOT,
+        "APP_VERSION": runpy.run_path(str(ROOT / "typing_updates.py"))["VERSION"],
         "OUTPUT": OUTPUT / "TypingBridge-Windows-x64-Setup.exe",
     }
     include = WORK / "packaging.nsh"

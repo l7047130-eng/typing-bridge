@@ -3,14 +3,20 @@ package io.typingbridge.mobile;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -21,6 +27,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -32,13 +39,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import com.google.zxing.BinaryBitmap;
-import com.google.zxing.PlanarYUVLuminanceSource;
+import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.ReaderException;
-import com.google.zxing.common.HybridBinarizer;
-import com.google.zxing.qrcode.QRCodeReader;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Comparator;
@@ -50,16 +55,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @SuppressWarnings("deprecation")
 public final class MainActivity extends Activity implements TextureView.SurfaceTextureListener {
     private static final int CAMERA_PERMISSION = 19;
+    private static final int QR_IMAGE = 20;
     private static final int ACCENT = Color.rgb(33, 89, 211);
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final AtomicBoolean decoding = new AtomicBoolean();
     private SharedPreferences preferences;
     private WebView web;
     private TextureView cameraView;
+    private SurfaceTexture previewSurface;
     private Camera camera;
     private int cameraId;
     private int cameraEpoch;
+    private int previewWidth;
+    private int previewHeight;
     private long lastFrame;
+    private TextView scanStatus;
+    private boolean tapFocus;
+    private boolean continuousFocus;
     private boolean active;
     private boolean scanning;
     private boolean dark;
@@ -109,6 +121,8 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         page.addView(heading, matchWrap());
         addSpace(page, 17);
         page.addView(button("扫描电脑二维码", true, this::requestScan));
+        addSpace(page, 6);
+        page.addView(button("从图片识别二维码", false, this::chooseQrImage));
         addSpace(page, 10);
 
         EditText manual = new EditText(this);
@@ -151,10 +165,16 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         addSpace(page, 10);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         page.addView(status);
+        addSpace(page, 10);
+        page.addView(button("应用更新", false, () -> UpdateDialog.show(this)));
         setContentView(scroll);
     }
 
     private void showConnection(ServerAddress connection) {
+        showConnection(connection, false);
+    }
+
+    private void showConnection(ServerAddress connection, boolean recognized) {
         scanning = false;
         closeCamera();
         closeWeb();
@@ -166,7 +186,8 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         bar.setPadding(dp(10), dp(3), dp(10), dp(3));
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.addView(button("返回连接", false, () -> showHome("")));
-        TextView status = text("连接中…", 14, muted, false);
+        String connecting = recognized ? "已识别二维码，正在连接…" : "连接中…";
+        TextView status = text(connecting, 14, muted, false);
         status.setPadding(dp(12), 0, 0, 0);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bar.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -192,11 +213,15 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (status.getText().equals("连接中…")) status.setText(connection.origin.getHost());
+                if (status.getText().equals(connecting)) status.setText(connection.origin.getHost());
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) status.setText("连接失败，请返回后重新扫码");
+                if (request.isForMainFrame()) status.setText("连接失败，请检查电脑接收端和当前网络");
+            }
+
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                if (request.isForMainFrame()) status.setText("连接失败（HTTP " + error.getStatusCode() + "）");
             }
         });
         holder.addView(web, new LinearLayout.LayoutParams(
@@ -214,6 +239,67 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         else requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION);
     }
 
+    private void chooseQrImage() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), QR_IMAGE);
+        } catch (ActivityNotFoundException error) {
+            showHome("无法打开图片选择器，可以粘贴配对链接。");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != QR_IMAGE || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        showHome("正在识别图片…");
+        decoder.execute(() -> {
+            try {
+                String decoded = readQrImage(uri);
+                ServerAddress address = ServerAddress.parse(decoded, true);
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && !isFinishing() && !scanning && web == null) showConnection(address, true);
+                });
+            } catch (IOException | ReaderException | SecurityException error) {
+                qrImageError("未能识别图片中的二维码，请选一张清晰的完整截图。");
+            } catch (URISyntaxException error) {
+                qrImageError("已识别二维码，请选择电脑端的配对二维码。");
+            }
+        });
+    }
+
+    private String readQrImage(Uri uri) throws IOException, ReaderException {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        try (InputStream stream = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(stream, null, options);
+        }
+        int largest = Math.max(options.outWidth, options.outHeight);
+        if (largest <= 0) throw new IOException("Invalid QR image");
+        options.inSampleSize = 1;
+        while (largest / options.inSampleSize > 2048) options.inSampleSize *= 2;
+        options.inJustDecodeBounds = false;
+        try (InputStream stream = getContentResolver().openInputStream(uri)) {
+            Bitmap bitmap = BitmapFactory.decodeStream(stream, null, options);
+            if (bitmap == null) throw new IOException("Invalid QR image");
+            try {
+                int width = bitmap.getWidth();
+                int height = bitmap.getHeight();
+                int[] pixels = new int[width * height];
+                bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+                return QrScanner.read(new RGBLuminanceSource(width, height, pixels));
+            } finally {
+                bitmap.recycle();
+            }
+        }
+    }
+
+    private void qrImageError(String message) {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing() && !scanning && web == null) showHome(message);
+        });
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request != CAMERA_PERMISSION) return;
@@ -228,15 +314,23 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         holder.setBackgroundColor(Color.BLACK);
         cameraView = new TextureView(this);
         cameraView.setSurfaceTextureListener(this);
+        cameraView.setOnClickListener(view -> focusCamera());
         holder.addView(cameraView, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bar = column();
         bar.setPadding(dp(16), dp(10), dp(16), dp(16));
         bar.setBackgroundColor(0xd9111b2d);
-        bar.addView(text("对准电脑上的配对二维码", 16, Color.WHITE, true));
+        scanStatus = text("对准电脑上的配对二维码，可轻点画面对焦。", 16, Color.WHITE, true);
+        bar.addView(scanStatus);
         addSpace(bar, 6);
         bar.addView(button("取消", false, () -> showHome("")));
         holder.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(holder);
+        TextureView preview = cameraView;
+        preview.postDelayed(() -> {
+            if (scanning && cameraView == preview && scanStatus.getText().toString().startsWith("对准")) {
+                scanStatus.setText("仍在识别，请把二维码完整放进画面，或轻点对焦。");
+            }
+        }, 7000);
     }
 
     private void startCamera(SurfaceTexture surface) {
@@ -247,19 +341,36 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
             Camera.Parameters settings = camera.getParameters();
             List<Camera.Size> sizes = settings.getSupportedPreviewSizes();
             Camera.Size size = sizes.stream().min(Comparator.comparingInt(
-                    value -> Math.abs(value.width * value.height - 960 * 540)))
+                    value -> Math.abs(value.width * value.height - 1280 * 720)))
                     .orElseThrow(() -> new IllegalStateException("No camera preview size"));
             settings.setPreviewSize(size.width, size.height);
             settings.setPreviewFormat(android.graphics.ImageFormat.NV21);
             List<String> focusModes = settings.getSupportedFocusModes();
-            if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
-                settings.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+            tapFocus = false;
+            continuousFocus = false;
+            if (focusModes != null) {
+                for (String mode : new String[]{Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE,
+                        Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO, Camera.Parameters.FOCUS_MODE_AUTO}) {
+                    if (focusModes.contains(mode)) {
+                        settings.setFocusMode(mode);
+                        tapFocus = true;
+                        continuousFocus = !Camera.Parameters.FOCUS_MODE_AUTO.equals(mode);
+                        break;
+                    }
+                }
+            }
             camera.setParameters(settings);
+            Camera.Size preview = camera.getParameters().getPreviewSize();
+            previewWidth = preview.width;
+            previewHeight = preview.height;
+            lastFrame = 0;
             rotateCamera();
             camera.setPreviewTexture(surface);
+            previewSurface = surface;
             int epoch = ++cameraEpoch;
-            camera.setPreviewCallback((frame, unused) -> readFrame(frame, size.width, size.height, epoch));
+            camera.setPreviewCallback((frame, unused) -> readFrame(frame, preview.width, preview.height, epoch));
             camera.startPreview();
+            if (tapFocus && !continuousFocus) focusCamera();
         } catch (RuntimeException | IOException error) {
             showHome("摄像头暂不可用，请用接收端的复制链接功能。");
         }
@@ -285,25 +396,58 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
                 ? (360 - (info.orientation + degrees) % 360) % 360
                 : (info.orientation - degrees + 360) % 360;
         camera.setDisplayOrientation(display);
+        int width = cameraView.getWidth();
+        int height = cameraView.getHeight();
+        if (width == 0 || height == 0 || previewWidth == 0 || previewHeight == 0) return;
+        float sourceRatio = display % 180 == 0
+                ? (float) previewWidth / previewHeight : (float) previewHeight / previewWidth;
+        float viewRatio = (float) width / height;
+        Matrix transform = new Matrix();
+        transform.setScale(Math.min(1, sourceRatio / viewRatio), Math.min(1, viewRatio / sourceRatio),
+                width / 2f, height / 2f);
+        cameraView.setTransform(transform);
+    }
+
+    private void focusCamera() {
+        if (camera == null || !tapFocus) return;
+        try {
+            camera.cancelAutoFocus();
+            camera.autoFocus((success, activeCamera) -> {
+                if (camera == activeCamera && continuousFocus) {
+                    try {
+                        activeCamera.cancelAutoFocus();
+                    } catch (RuntimeException ignored) {
+                        // The camera may be reconfiguring its preview.
+                    }
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // Some camera drivers reject focus requests while changing preview state.
+        }
     }
 
     private void readFrame(byte[] frame, int width, int height, int epoch) {
         long now = SystemClock.elapsedRealtime();
-        if (frame == null || frame.length < width * height || now - lastFrame < 160
+        if (!active || !scanning || epoch != cameraEpoch || frame == null
+                || frame.length < width * height || now - lastFrame < 160
                 || !decoding.compareAndSet(false, true)) return;
         lastFrame = now;
         byte[] luma = java.util.Arrays.copyOf(frame, width * height);
         decoder.execute(() -> {
             try {
-                PlanarYUVLuminanceSource source = new PlanarYUVLuminanceSource(
-                        luma, width, height, 0, 0, width, height, false);
-                String result = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source))).getText();
+                String result = QrScanner.readFrame(luma, width, height);
                 ServerAddress connection = ServerAddress.parse(result, true);
                 runOnUiThread(() -> {
-                    if (active && scanning && epoch == cameraEpoch) showConnection(connection);
+                    if (active && scanning && epoch == cameraEpoch) showConnection(connection, true);
                 });
-            } catch (ReaderException | URISyntaxException ignored) {
-                // Keep scanning until a valid pairing code is visible.
+            } catch (URISyntaxException invalid) {
+                runOnUiThread(() -> {
+                    if (active && scanning && epoch == cameraEpoch) {
+                        scanStatus.setText("已识别二维码。" + invalid.getReason());
+                    }
+                });
+            } catch (ReaderException ignored) {
+                // Keep scanning while the code is out of view.
             } finally {
                 decoding.set(false);
             }
@@ -312,6 +456,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
     private void closeCamera() {
         cameraEpoch++;
+        previewSurface = null;
         if (camera == null) return;
         try {
             camera.setPreviewCallback(null);
@@ -364,10 +509,15 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-        startCamera(surface);
+        if (cameraView != null && cameraView.getSurfaceTexture() == surface) startCamera(surface);
     }
-    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
-    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { closeCamera(); return true; }
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+        if (cameraView != null && cameraView.getSurfaceTexture() == surface) rotateCamera();
+    }
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        if (previewSurface == surface) closeCamera();
+        return true;
+    }
     @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
 
     private LinearLayout column() {

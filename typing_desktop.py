@@ -13,6 +13,7 @@ import qrcode
 
 from typing_connections import HTTPS, LAN, USB, ConnectionSetupError, check_public_url, https_origin
 from typing_hub import HubError
+from typing_update_dialog import show_update
 from typing_windows import show_without_activation
 
 
@@ -73,6 +74,7 @@ class ReceiverWindow:
         tk.Label(top, image=self.title_icon, bg=BG).pack(side="left", padx=(0, 8))
         self.label(top, "跨设备打字", size=22, weight="bold", bg=BG).pack(side="left")
         ttk.Button(top, text="收起到托盘", command=self.minimize).pack(side="right")
+        ttk.Button(top, text="应用更新", command=lambda: show_update(self)).pack(side="right", padx=(0, 6))
 
         columns = tk.Frame(outer, bg=BG)
         columns.pack(fill="both", expand=True)
@@ -353,10 +355,11 @@ class ReceiverWindow:
         if not invite:
             self.qr.configure(image="")
             return
-        qr = qrcode.QRCode(box_size=4, border=3)
+        qr = qrcode.QRCode(border=4)
         qr.add_data(invite)
         qr.make(fit=True)
-        self.qr_image = ImageTk.PhotoImage(qr.make_image(fill_color="#17223c", back_color="white").get_image())
+        qr.box_size = max(3, 246 // (qr.modules_count + 2 * qr.border))
+        self.qr_image = ImageTk.PhotoImage(qr.make_image(fill_color="black", back_color="white").get_image())
         self.qr.configure(image=self.qr_image)
 
     def render_preview(self, item, target):

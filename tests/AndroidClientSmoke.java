@@ -1,9 +1,6 @@
 package io.typingbridge.mobile;
 
-import com.google.zxing.BinaryBitmap;
-import com.google.zxing.PlanarYUVLuminanceSource;
-import com.google.zxing.common.HybridBinarizer;
-import com.google.zxing.qrcode.QRCodeReader;
+import com.google.zxing.RGBLuminanceSource;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.net.URI;
@@ -31,9 +28,23 @@ public final class AndroidClientSmoke {
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) luma[y * width + x] = (byte) (raster.getRGB(x, y) & 0xff);
         }
-        PlanarYUVLuminanceSource source = new PlanarYUVLuminanceSource(
-                luma, width, height, 0, 0, width, height, false);
-        String decoded = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source))).getText();
+        String decoded = QrScanner.readFrame(luma, width, height);
+        byte[] rotated = new byte[luma.length];
+        byte[] inverted = new byte[luma.length];
+        byte[] lowContrast = new byte[luma.length];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int i = y * width + x, value = luma[i] & 255;
+                rotated[(width - 1 - x) * height + y] = luma[i];
+                inverted[i] = (byte) (255 - value);
+                lowContrast[i] = (byte) (80 + value / 3);
+            }
+        }
+        check(QrScanner.readFrame(rotated, height, width).equals(decoded));
+        check(QrScanner.readFrame(inverted, width, height).equals(decoded));
+        check(QrScanner.readFrame(lowContrast, width, height).equals(decoded));
+        check(QrScanner.read(new RGBLuminanceSource(width, height, raster.getRGB(0, 0, width, height, null, 0, width)))
+                .equals(decoded));
         ServerAddress address = ServerAddress.parse(decoded, true);
         check(address.origin.toString().equals("http://192.168.1.10:8765/"));
         check(address.page.toString().equals(decoded));
@@ -48,6 +59,6 @@ public final class AndroidClientSmoke {
         rejects("file:///sdcard/", false);
         rejects("https://user@example.com/", false);
         rejects("https://example.com/#pair=invalid", false);
-        System.out.println("PASS | desktop QR decoded with Android scanner library; LAN, USB and HTTPS origin checks");
+        System.out.println("PASS | Android QR camera and image decoder: rotated, inverted and low-contrast frames; origin checks");
     }
 }
