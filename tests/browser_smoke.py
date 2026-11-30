@@ -27,9 +27,10 @@ def main():
     second = Target(3, 30, 4, "新窗口")
     active = [first]
     writes = []
+    edits = []
     mouse = []
     hub = Hub(lambda: active[0], lambda saved, text: writes.append((saved, text)),
-              mouse=lambda *frame: mouse.append(frame))
+              mouse=lambda *frame: mouse.append(frame), edit_text=lambda *edit: edits.append(edit))
     server = TypingServer(("127.0.0.1", 0), hub)
     address = f"http://typing.test:{server.server_port}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -69,7 +70,7 @@ def main():
 
             editor.fill("要保护的草稿")
             active[0] = None
-            expect(phone.locator("#target-title")).to_contain_text("输入法")
+            expect(phone.locator("#target-title")).to_contain_text("输入文字")
             expect(phone.locator("#send")).to_be_disabled()
             active[0] = second
             expect(phone.locator("#target-title")).to_contain_text("新窗口")
@@ -99,10 +100,10 @@ def main():
             wait_for(lambda: len(writes) == 4)
             assert writes[-1] == (second, "呀🙂")
             editor.fill("您好🙂")
-            expect(phone.locator("#feedback")).to_contain_text("已上屏")
-            phone.wait_for_timeout(400)
+            wait_for(lambda: edits == [(second, 4, "您好🙂")])
             assert len(writes) == 4
-            phone.locator("#reset").click()
+            editor.fill("")
+            wait_for(lambda: edits[-1] == (second, 3, ""))
 
             phone.locator("#recipient").select_option(label="平板")
             editor.fill("<b>文字从手机到平板🙂</b>")
@@ -148,7 +149,22 @@ def main():
             phone.locator("#keyboard-mode").click()
             wait_for(lambda: any(frame[5] is False for frame in mouse))
             assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            print("PASS | QR, encrypted messages, composition, caret following, relay, reconnect, touchpad gestures")
+            phone.goto(address + "?floating=1")
+            phone.wait_for_function("window.typingBridgeLive?.state().online")
+            def floating_input(text, deletes=0):
+                return phone.evaluate("""([value, deletes]) => {
+                    const keyboard = window.typingBridgeLive;
+                    return keyboard.input(value, deletes, keyboard.state().reset);
+                }""", [text, deletes])
+            assert floating_input("悬浮球")
+            wait_for(lambda: writes[-1] == (second, "悬浮球"))
+            assert floating_input("悬浮")
+            wait_for(lambda: edits[-1] == (second, 1, ""))
+            assert floating_input("")
+            wait_for(lambda: edits[-1] == (second, 2, ""))
+            assert floating_input("", 1)
+            wait_for(lambda: edits[-1] == (second, 1, ""))
+            print("PASS | composition, live edits and deletion via floating input, caret following, relay and touchpad")
             browser.close()
     finally:
         server.shutdown()

@@ -74,6 +74,18 @@ class TypingHubTests(unittest.TestCase):
         self.assertEqual(self.writes, [(self.first, question["text"])])
         self.assertEqual(self.send(phone, "insert", 1, generation=1, text="changed")["error"], "stale")
 
+    def test_live_deletion_is_idempotent_and_does_not_follow_a_changed_focus(self):
+        phone = self.pair("手机")
+        edits = []
+        self.hub.edit_text = lambda *edit: edits.append(edit)
+        deletion = {"op": "edit", "seq": 1, "request": token(), "generation": 1, "text": "", "delete": 2}
+        self.assertTrue(self.hub.operate(phone, deletion)["ok"])
+        self.assertTrue(self.hub.operate(phone, deletion)["ok"])
+        self.active = self.second
+        self.assertEqual(self.send(phone, "edit", 2, generation=1, text="", delete=1)["error"], "target_changed")
+        self.assertEqual(self.send(phone, "edit", 3, generation=2, text="", delete=-1)["error"], "invalid")
+        self.assertEqual(edits, [(self.first, 2, "")])
+
     def test_mouse_has_local_permission_and_releases_after_a_disconnect(self):
         phone = self.pair("手机")
         other = self.pair("平板")

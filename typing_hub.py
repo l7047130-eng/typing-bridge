@@ -37,7 +37,6 @@ class Target:
     control: int
     pid: int
     label: str = field(compare=False)
-    endpoint: int = 0
 
 
 @dataclass
@@ -56,10 +55,11 @@ class Peer:
 
 
 class Hub:
-    def __init__(self, read_target, insert_text, desktop_name="这台电脑", mouse=None):
+    def __init__(self, read_target, insert_text, desktop_name="这台电脑", mouse=None, edit_text=None):
         self.lock = threading.RLock()
         self.read_target = read_target
         self.insert_text = insert_text
+        self.edit_text = edit_text
         self.desktop_name = desktop_name
         self.peers = {}
         self.desktop_inbox = deque(maxlen=24)
@@ -253,7 +253,7 @@ class Hub:
                 raise HubError("invalid")
             self.deliver(device, recipient, text)
             return
-        if op not in {"preview", "insert"}:
+        if op not in {"preview", "insert", "edit"}:
             raise HubError("invalid")
         self.refresh_target()
         expected = body.get("generation")
@@ -270,11 +270,19 @@ class Hub:
             elif self.preview and self.preview["device"] == device:
                 self.preview = None
             return
-        if not text:
+        delete = body.get("delete", 0) if op == "edit" else 0
+        if type(delete) is not int or not 0 <= delete <= MAX_TEXT:
+            raise HubError("invalid")
+        if not text and not delete:
             raise HubError("empty")
         # The platform rechecks the foreground immediately before sending one batch.
         try:
-            self.insert_text(self.target, text)
+            if delete:
+                if self.edit_text is None:
+                    raise HubError("invalid")
+                self.edit_text(self.target, delete, text)
+            else:
+                self.insert_text(self.target, text)
         except HubError as error:
             if error.code == "target_changed":
                 self.refresh_target()

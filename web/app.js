@@ -10,6 +10,9 @@ const decode = new TextDecoder();
 const cursor = "cursor";
 const savedDevice = "typing-bridge-session";
 const pairTicket = new URLSearchParams(location.hash.slice(1)).get("pair");
+const floating = new URLSearchParams(location.search).get("floating") === "1";
+const androidShell = new URLSearchParams(location.search).get("android") === "1";
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 
 let credentials = null;
 let pairing = null;
@@ -28,6 +31,9 @@ let pending = null;
 let busy = false;
 let inDoubt = false;
 let claim = "";
+let extraDeletes = 0;
+let resetVersion = 0;
+if (floating) live.checked = true;
 
 const touchpad = window.createTouchpad({
   send(frame) {
@@ -39,7 +45,7 @@ const touchpad = window.createTouchpad({
 const messages = {
   target_changed: "电脑光标已切换，草稿还在。确认当前输入位置后再发送。",
   no_device: "这个设备已移除，请重新选择。",
-  ime_inactive: "请把电脑光标放进输入框，再用 Win + 空格切到「跨设备打字」。",
+  ime_inactive: "请在电脑上点一下要输入文字的位置。",
   ime_rejected: "此输入位置暂未接收文字。请点一下目标输入框后重试，也可改发收件箱。",
   ime_unknown: "电脑尚未确认写入结果。请在电脑核对，再决定是否重发。",
   invalid_text: "一次最多传输 4000 个字符。",
@@ -47,6 +53,7 @@ const messages = {
   device_limit: "配对设备已达上限，请先在电脑移除一个设备。",
   unauthorized: "连接已失效，请扫描电脑上的新二维码。",
   stale: "这次发送状态已过期，请先核对目标应用。",
+  modifier_held: "请先松开电脑的 Ctrl、Alt、Shift 或 Windows 键。",
 };
 
 function storage(store, action, ...args) {
@@ -133,7 +140,13 @@ function forgetDevice() {
 function acceptTarget(next) {
   if (!next) return;
   if (next.generation < target.generation) return;
-  if (next.generation !== target.generation) clearTimeout(editTimer);
+  if (next.generation !== target.generation) {
+    clearTimeout(editTimer);
+    if (live.checked && recipient.value === cursor && (committed || draft.value || extraDeletes)) {
+      discardLive();
+      feedback("电脑输入位置已切换，可以继续输入。");
+    }
+  }
   target = next;
   renderComposer();
 }
@@ -159,19 +172,20 @@ function setDevices(devices) {
 function renderComposer() {
   const insert = recipient.value === cursor;
   const present = target.status === "ready";
-  const unsent = draft.value.startsWith(committed) ? draft.value.slice(committed.length) : "";
+  const editing = live.checked && insert;
+  const unsent = editing ? draft.value !== committed || extraDeletes > 0 : draft.value;
   const hasText = draft.value.length > 0;
   $("target-panel").hidden = !insert;
-  $("target-title").textContent = present ? target.label : "请在电脑选择「跨设备打字」输入法";
+  $("target-title").textContent = present ? target.label : messages.ime_inactive;
   $("mode-label").hidden = !insert;
   live.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
   recipient.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
   $("reset").disabled = busy || Boolean(pending) || !hasText;
   $("clear-inbox").disabled = busy || Boolean(pending) || !online;
   send.textContent = pending ? "重试上一条" : insert
-    ? (committed ? "写入剩余文字" : "写入电脑") : "发送文字";
+    ? (editing ? "立即同步" : "写入电脑") : "发送文字";
   send.disabled = busy || !online || (!pending && (
-    composing || inDoubt || !unsent || (insert ? !present : !unsent.trim())
+    composing || inDoubt || !unsent || (insert ? !present : !draft.value.trim())
   ));
 }
 
@@ -276,9 +290,9 @@ function scheduleEdit() {
   const generation = target.generation;
   editTimer = setTimeout(async () => {
     if (composing || busy || pending || recipient.value !== cursor || target.status !== "ready"
-      || generation !== target.generation || !draft.value.startsWith(committed)) return;
-    if (live.checked && draft.value.length > committed.length) {
-      await queueSend(true);
+      || generation !== target.generation) return;
+    if (live.checked) {
+      if (draft.value !== committed || extraDeletes) await queueSend(true);
       return;
     }
     try {
@@ -287,17 +301,15 @@ function scheduleEdit() {
       }));
       if (!response.ok && response.error === "unauthorized") forgetDevice();
     } catch { /* A preview can expire. Sending a draft has its own acknowledgement. */ }
-  }, live.checked ? 175 : 140);
+  }, live.checked ? 30 : 140);
 }
 
 function changed() {
-  if (!composing && !draft.value && !committed) {
+  if (!floating && !composing && !draft.value && !committed && !extraDeletes) {
     resetDraft();
     return;
   }
-  if (!draft.value.startsWith(committed)) {
-    feedback("已上屏的文字请在电脑修改。清空后可以开始下一段。", true);
-  } else if (draft.value && recipient.value === cursor && target.status !== "ready") {
+  if (draft.value && recipient.value === cursor && target.status !== "ready") {
     feedback(messages.ime_inactive);
   } else if (!pending && !busy) {
     feedback("");
@@ -306,16 +318,31 @@ function changed() {
   scheduleEdit();
 }
 
-function resetDraft(keepFeedback = false) {
+function discardLive() {
   clearTimeout(editTimer);
   draft.value = "";
   committed = "";
+  extraDeletes = 0;
+  resetVersion++;
   inDoubt = false;
+}
+
+function resetDraft(keepFeedback = false) {
+  discardLive();
   if (!keepFeedback) feedback("");
-  if (online && target.status === "ready" && recipient.value === cursor) {
+  if (!floating && online && target.status === "ready" && recipient.value === cursor) {
     exchange("/api/session", credentials, mutate("preview", { text: "", generation: target.generation })).catch(() => {});
   }
   renderComposer();
+}
+
+function liveDelta(before, after) {
+  const split = (value) => segmenter ? Array.from(segmenter.segment(value), (item) => item.segment) : Array.from(value);
+  const old = split(before);
+  const next = split(after);
+  let prefix = 0;
+  while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++;
+  return { delete: old.length - prefix, text: next.slice(prefix).join("") };
 }
 
 async function queueSend(automatic = false) {
@@ -324,12 +351,15 @@ async function queueSend(automatic = false) {
   if (!pending) {
     const full = draft.value;
     const insert = recipient.value === cursor;
-    if (!full.startsWith(committed)) return;
-    const text = full.slice(committed.length);
-    if (!text || (!insert && !text.trim())) return;
+    const editing = insert && live.checked;
+    const deletes = editing ? extraDeletes : 0;
+    const delta = editing ? liveDelta(committed, full) : { text: full, delete: 0 };
+    delta.delete += deletes;
+    if ((!delta.text && !delta.delete) || (!insert && !delta.text.trim())) return;
     if (insert && target.status !== "ready") return;
-    const payload = insert ? mutate("insert", { text, generation: target.generation }) : mutate("relay", { text, to: recipient.value });
-    pending = { payload, full, automatic, insert };
+    const payload = insert ? mutate(editing ? "edit" : "insert", { ...delta, generation: target.generation })
+      : mutate("relay", { text: delta.text, to: recipient.value });
+    pending = { payload, full, automatic, insert, editing, deletes, version: resetVersion };
   }
   const transaction = pending;
   busy = true;
@@ -342,9 +372,12 @@ async function queueSend(automatic = false) {
     acceptTarget(result.target);
     if (result.ok) {
       feedback(transaction.insert ? "已提交到电脑目标应用" : "已送到设备收件箱");
-      if (transaction.automatic || draft.value !== transaction.full) {
-        committed = transaction.full;
-        scheduleAgain = transaction.automatic && draft.value !== transaction.full;
+      if (transaction.editing) {
+        if (transaction.version === resetVersion) {
+          committed = transaction.full;
+          extraDeletes = Math.max(0, extraDeletes - transaction.deletes);
+        }
+        scheduleAgain = draft.value !== committed || extraDeletes > 0;
       } else {
         resetDraft(true);
       }
@@ -354,7 +387,7 @@ async function queueSend(automatic = false) {
       feedback(messages[result.error] || "发送失败，草稿保留。", true);
     }
   } catch {
-    feedback("暂时无法确认结果。连接恢复后，点「重试上一条」。", true);
+    feedback("暂时无法确认结果，请核对电脑后重试。", true);
   } finally {
     busy = false;
     draft.readOnly = false;
@@ -386,7 +419,32 @@ recipient.addEventListener("change", () => {
 });
 live.addEventListener("change", scheduleEdit);
 $("reset").addEventListener("click", () => resetDraft());
-send.addEventListener("click", () => queueSend());
+send.addEventListener("click", () => queueSend(live.checked && recipient.value === cursor));
+
+window.typingBridgeLive = {
+  state: () => ({
+    online, ready: target.status === "ready", paired: Boolean(credentials), reset: resetVersion,
+    retry: Boolean(pending && !busy), message: $("feedback").dataset.error === "true" ? $("feedback").textContent : "",
+  }),
+  input(value, deletes, version) {
+    if (!floating || version !== resetVersion) return false;
+    if (!online || target.status !== "ready" || inDoubt || typeof value !== "string" || value.length > 4000) {
+      if (!pending && !inDoubt) discardLive();
+      return false;
+    }
+    draft.value = value;
+    extraDeletes = Math.min(4000, extraDeletes + deletes);
+    changed();
+    return true;
+  },
+  resume() {
+    if (floating && !pending && !busy && (inDoubt || (draft.value === committed && !extraDeletes))) resetDraft();
+    if (floating) sync();
+  },
+  retry() {
+    if (floating && pending) queueSend(true);
+  },
+};
 
 function showMode(mouse) {
   $("keyboard-mode").setAttribute("aria-pressed", String(!mouse));
@@ -402,6 +460,10 @@ function showMode(mouse) {
 
 $("keyboard-mode").addEventListener("click", () => showMode(false));
 $("mouse-mode").addEventListener("click", () => showMode(true));
+if (androidShell) {
+  $("keyboard-mode").hidden = true;
+  showMode(true);
+}
 
 $("clear-inbox").addEventListener("click", async () => {
   if (pending || busy || !online) return;
@@ -470,9 +532,9 @@ async function start() {
   }
   async function poll() {
     await sync();
-    setTimeout(poll, 1100);
+    setTimeout(poll, floating ? 550 : 1100);
   }
-  setTimeout(poll, 1100);
+  setTimeout(poll, floating ? 550 : 1100);
 }
 
 start().catch(() => showPairing("加密组件加载失败，请在系统浏览器里重新打开。", false));

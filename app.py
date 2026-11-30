@@ -57,11 +57,11 @@ def main():
     import tkinter as tk
     from tkinter import messagebox
     from typing_desktop import ReceiverWindow
-    from typing_windows import dispatch_mouse, insert_text, read_target
+    from typing_windows import dispatch_mouse, edit_text, insert_text, read_target
 
     root = tk.Tk()
     root.withdraw()
-    hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse)
+    hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse, edit_text=edit_text)
     try:
         server = TypingServer(("0.0.0.0", args.port), hub)
     except OSError:

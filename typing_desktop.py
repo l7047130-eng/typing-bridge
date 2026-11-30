@@ -111,7 +111,7 @@ class ReceiverWindow:
 
         target_card = self.card(left)
         target_card.pack(fill="x")
-        self.label(target_card, "Windows 输入法", size=12, weight="bold").pack(fill="x")
+        self.label(target_card, "电脑输入位置", size=12, weight="bold").pack(fill="x")
         self.target = self.label(target_card, color=MUTED, wraplength=195, justify="left")
         self.target.pack(fill="x", pady=(6, 8))
         self.pointer = tk.BooleanVar(value=False)
@@ -310,7 +310,7 @@ class ReceiverWindow:
         target = view["target"]
         if self.last_view is None or target != self.last_view["target"]:
             title = target["label"]
-            text = f"当前输入位置 · {title}" if title else "到目标应用按 Win + 空格，选择「跨设备打字」。"
+            text = f"当前输入窗口 · {title}" if title else "在电脑上点一下要输入文字的位置。"
             self.target.configure(text=text, fg=ACCENT if target["status"] == "ready" else MUTED)
 
         if self.last_view is None or view["devices"] != self.last_view["devices"]:

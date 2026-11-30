@@ -1,22 +1,14 @@
-"""Connect the receiver to the selected TSF input method and the Windows mouse."""
+"""Send keyboard and mouse input to the active Windows desktop."""
 
 import ctypes as c
 from ctypes import wintypes as w
 import os
-import secrets
-import struct
-import time
 
 from typing_hub import HubError, Target
 
 
 user32 = c.WinDLL("user32", use_last_error=True)
-kernel32 = c.WinDLL("kernel32")
 UPTR = c.c_size_t
-WINDOW_CLASS = "TypingBridge.TSF.7832EF12"
-ACTIVE_PROPERTY = "TypingBridge.CurrentInput"
-PROTOCOL = 0x54424631
-QUEUED, INSERTED, REJECTED = 1, 2, 3
 
 
 class GUIThreadInfo(c.Structure):
@@ -27,10 +19,6 @@ class GUIThreadInfo(c.Structure):
     ]
 
 
-class CopyData(c.Structure):
-    _fields_ = [("protocol", UPTR), ("length", w.DWORD), ("buffer", c.c_void_p)]
-
-
 class MouseInput(c.Structure):
     _fields_ = [
         ("x", w.LONG), ("y", w.LONG), ("data", w.DWORD), ("flags", w.DWORD),
@@ -38,8 +26,17 @@ class MouseInput(c.Structure):
     ]
 
 
+class KeyboardInput(c.Structure):
+    _fields_ = [("key", w.WORD), ("scan", w.WORD), ("flags", w.DWORD), ("time", w.DWORD), ("extra", UPTR)]
+
+
+class InputData(c.Union):
+    _fields_ = [("mouse", MouseInput), ("keyboard", KeyboardInput)]
+
+
 class Input(c.Structure):
-    _fields_ = [("kind", w.DWORD), ("mouse", MouseInput)]
+    _anonymous_ = ("data",)
+    _fields_ = [("kind", w.DWORD), ("data", InputData)]
 
 
 def native(name, result, *args):
@@ -57,29 +54,9 @@ window_class = native("GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
 get_style = native("GetWindowLongW", w.LONG, w.HWND, c.c_int)
 set_style = native("SetWindowLongW", w.LONG, w.HWND, c.c_int, w.LONG)
 ancestor = native("GetAncestor", w.HWND, w.HWND, w.UINT)
-find_window = native("FindWindowExW", w.HWND, w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR)
-get_property = native("GetPropW", w.HANDLE, w.HWND, w.LPCWSTR)
 set_window_pos = native("SetWindowPos", w.BOOL, w.HWND, w.HWND, *([c.c_int] * 4), w.UINT)
 send_input = native("SendInput", w.UINT, w.UINT, c.POINTER(Input), c.c_int)
-send_message_timeout = native(
-    "SendMessageTimeoutW", c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
-    w.UINT, w.UINT, c.POINTER(UPTR),
-)
-ticks = kernel32.GetTickCount64
-ticks.restype = c.c_uint64
-ticks.argtypes = ()
-
-
-def ime_endpoint(threads, process):
-    found = None
-    while True:
-        found = find_window(w.HWND(-3), found, WINDOW_CLASS, None)
-        if not found:
-            return None
-        identified = w.DWORD()
-        thread = thread_id(found, c.byref(identified))
-        if thread in threads and identified.value == process and get_property(found, ACTIVE_PROPERTY):
-            return found
+key_state = native("GetAsyncKeyState", c.c_short, c.c_int)
 
 
 def read_target():
@@ -94,50 +71,53 @@ def read_target():
     info.size = c.sizeof(info)
     if not thread_info(thread, c.byref(info)) or info.flags & 0x1E:
         return None
-    control = info.focus or window
+    control = info.focus
+    if not control:
+        return None
     kind = c.create_unicode_buffer(128)
     window_class(control, kind, len(kind))
     if "edit" in kind.value.lower() and get_style(control, -16) & 0x20:
         return None
-    endpoint = ime_endpoint({thread, thread_id(control, None)}, pid.value)
-    if not endpoint:
-        return None
     title = c.create_unicode_buffer(120)
     window_text(window, title, len(title))
-    return Target(window, control, pid.value, title.value.strip() or "当前应用", endpoint)
-
-
-def packet_result(endpoint, packet, timeout=160):
-    buffer = c.create_string_buffer(packet)
-    message = CopyData(PROTOCOL, len(packet), c.cast(buffer, c.c_void_p))
-    result = UPTR()
-    delivered = send_message_timeout(
-        endpoint, 0x004A, 0, c.addressof(message), 0x0001 | 0x0002 | 0x0020, timeout, c.byref(result),
-    )
-    return result.value if delivered else None
+    return Target(window, control, pid.value, title.value.strip() or "当前应用")
 
 
 def insert_text(target, text):
+    edit_text(target, 0, text)
+
+
+def key_event(key=0, scan=0, flags=0):
+    return Input(1, InputData(keyboard=KeyboardInput(key, scan, flags, 0, 0)))
+
+
+def edit_text(target, delete, text):
+    events = []
+    for _ in range(delete):
+        events.extend((key_event(key=8), key_event(key=8, flags=2)))
+    encoded = text.replace("\n", "\r").encode("utf-16-le")
+    for offset in range(0, len(encoded), 2):
+        unit = int.from_bytes(encoded[offset:offset + 2], "little")
+        events.extend((key_event(scan=unit, flags=4), key_event(scan=unit, flags=6)))
+    if not events:
+        return
+    batch = (Input * len(events))(*events)
     if read_target() != target:
         raise HubError("target_changed")
-    expiration = ticks() + 1350
-    header = struct.pack("<QQQQ", secrets.randbits(63) or 1, target.window, target.control, expiration)
-    status = packet_result(target.endpoint, header + text.encode("utf-16-le"))
-    while status in {QUEUED, None} and ticks() < expiration + 180:
-        time.sleep(0.025)
-        queried = packet_result(target.endpoint, header, 120)
-        # A reply of zero after timeout can mean that the focus switched and the old TIP unloaded.
-        if queried not in {0, None}:
-            status = queried
-    if status == INSERTED:
-        return
-    if status in {REJECTED, 0}:
+    if any(key_state(key) < 0 for key in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+        raise HubError("modifier_held")
+    sent = send_input(len(events), batch, c.sizeof(Input))
+    if sent == 0:
         raise HubError("ime_rejected")
-    raise HubError("ime_unknown")
+    if sent != len(events):
+        if sent % 2:
+            release = events[sent]
+            send_input(1, c.byref(release), c.sizeof(Input))
+        raise HubError("ime_unknown")
 
 
 def mouse_event(flags, x=0, y=0, data=0):
-    return Input(0, MouseInput(x, y, data & 0xFFFFFFFF, flags, 0, 0))
+    return Input(0, InputData(mouse=MouseInput(x, y, data & 0xFFFFFFFF, flags, 0, 0)))
 
 
 def dispatch_mouse(dx, dy, wheel, horizontal, tap, hold_change):

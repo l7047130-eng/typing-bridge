@@ -1,5 +1,4 @@
 import ctypes
-import struct
 import sys
 import unittest
 from unittest.mock import patch
@@ -12,28 +11,36 @@ if sys.platform == "win32":
 
 @unittest.skipUnless(sys.platform == "win32", "Win32 only")
 class WindowsInputTests(unittest.TestCase):
-    def test_commit_waits_for_tsf_ack_without_sending_text_twice(self):
-        target = Target(3, 4, 5, "编辑器", 6)
-        sample = "中🙂\nB"
+    def test_edit_batches_backspace_and_unicode_without_an_input_method(self):
+        target = Target(3, 4, 5, "编辑器")
+        def capture(count, data, size):
+            self.assertEqual(size, 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+            keys = [(event.kind, event.keyboard.key, event.keyboard.scan, event.keyboard.flags) for event in data]
+            self.assertEqual(keys[:2], [(1, 8, 0, 0), (1, 8, 0, 2)])
+            units = [ord("中"), 0xD83D, 0xDE42, 13]
+            self.assertEqual(keys[2:], [(1, 0, char, flag) for char in units for flag in (4, 6)])
+            return count
         with patch.object(windows, "read_target", return_value=target), \
-                patch.object(windows, "ticks", return_value=2000), \
-                patch.object(windows, "packet_result", side_effect=(1, 1, 2)) as messages:
-            windows.insert_text(target, sample)
-        first, second, third = [call.args for call in messages.call_args_list]
-        self.assertEqual(first[0], target.endpoint)
-        packet_id, window, control, expires = struct.unpack("<QQQQ", first[1][:32])
-        self.assertTrue(packet_id)
-        self.assertEqual((window, control, expires), (3, 4, 3350))
-        self.assertEqual(first[1][32:].decode("utf-16-le"), sample)
-        self.assertEqual(second[1], first[1][:32])
-        self.assertEqual(third[1], first[1][:32])
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture) as send:
+            windows.edit_text(target, 1, "中🙂\n")
+            send.assert_called_once()
 
-    def test_target_mismatch_never_touches_tsf(self):
-        target = Target(1, 2, 3, "编辑器", 6)
-        other = Target(1, 9, 3, "另一输入框", 6)
-        with patch.object(windows, "read_target", return_value=other), patch.object(windows, "packet_result") as send:
+    def test_target_mismatch_never_sends_an_edit(self):
+        target = Target(1, 2, 3, "编辑器")
+        other = Target(1, 9, 3, "另一输入框")
+        with patch.object(windows, "read_target", return_value=other), patch.object(windows, "send_input") as send:
             with self.assertRaisesRegex(HubError, "target_changed"):
-                windows.insert_text(target, "旧草稿")
+                windows.edit_text(target, 2, "旧草稿")
+            send.assert_not_called()
+
+    def test_physical_modifier_does_not_turn_remote_backspace_into_a_shortcut(self):
+        target = Target(3, 4, 5, "编辑器")
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", side_effect=lambda key: -1 if key == 0x11 else 0), \
+                patch.object(windows, "send_input") as send:
+            with self.assertRaisesRegex(HubError, "modifier_held"):
+                windows.edit_text(target, 1, "")
             send.assert_not_called()
 
     def test_mouse_native_abi_scroll_and_releases(self):

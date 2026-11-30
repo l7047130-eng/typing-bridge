@@ -33,10 +33,8 @@ def build_payload(bundle, uninstall):
 
 def main():
     nsis = TOOLS / "packaging" / "nsis" / "makensis.exe"
-    for file in (nsis, ROOT / "native" / "bin" / "x64" / "TypingBridgeIME.dll",
-                 ROOT / "native" / "bin" / "x86" / "TypingBridgeIME.dll"):
-        if not file.is_file():
-            raise SystemExit(f"Required build dependency missing: {file}")
+    if not nsis.is_file():
+        raise SystemExit(f"Required build dependency missing: {nsis}")
     WORK.mkdir(parents=True, exist_ok=True)
     OUTPUT.mkdir(exist_ok=True)
 

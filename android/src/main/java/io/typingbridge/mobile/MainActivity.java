@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
@@ -58,10 +59,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MainActivity extends Activity implements TextureView.SurfaceTextureListener {
     private static final int CAMERA_PERMISSION = 19;
     private static final int QR_IMAGE = 20;
+    private static final int OVERLAY_PERMISSION = 21;
     private static final int ACCENT = Color.rgb(33, 89, 211);
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final AtomicBoolean decoding = new AtomicBoolean();
     private SharedPreferences preferences;
+    private String pendingOverlay;
     private WebView web;
     private FrameLayout scanPage;
     private TextureView cameraView;
@@ -179,6 +182,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     }
 
     private void showConnection(ServerAddress connection, boolean recognized) {
+        stopService(new Intent(this, FloatingInputService.class));
         scanning = false;
         scanPage = null;
         closeCamera();
@@ -196,6 +200,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         status.setPadding(dp(12), 0, 0, 0);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bar.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(button("悬浮球", true, () -> requestFloatingInput(connection, status)));
         holder.addView(bar, matchWrap());
 
         web = new WebView(this);
@@ -238,7 +243,8 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
                 String failedUrl = error.getUrl();
-                if (failedUrl != null && connection.origin.toASCIIString().equals(failedUrl.split("#", 2)[0])) {
+                if (failedUrl != null && connection.origin.toASCIIString().equals(
+                        Uri.parse(failedUrl).buildUpon().clearQuery().fragment(null).build().toString())) {
                     failed(view, "HTTPS 证书验证失败，请核对电脑接收端的固定域名。");
                 }
             }
@@ -256,7 +262,43 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         holder.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(holder);
-        web.loadUrl(connection.page.toASCIIString());
+        web.loadUrl(Uri.parse(connection.page.toASCIIString()).buildUpon()
+                .appendQueryParameter("android", "1").build().toString());
+    }
+
+    private void requestFloatingInput(ServerAddress connection, TextView status) {
+        WebView current = web;
+        if (current == null) return;
+        current.evaluateJavascript("window.typingBridgeLive ? window.typingBridgeLive.state().online : null", answer -> {
+            if (web != current) return;
+            if (!"true".equals(answer)) {
+                status.setText("请先完成配对，并确认 Windows 为新版。");
+                return;
+            }
+            String origin = connection.origin.toASCIIString();
+            if (Settings.canDrawOverlays(this)) {
+                launchFloatingInput(origin);
+            } else {
+                pendingOverlay = origin;
+                try {
+                    startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.fromParts("package", getPackageName(), null)), OVERLAY_PERMISSION);
+                } catch (ActivityNotFoundException error) {
+                    pendingOverlay = null;
+                    status.setText("请从系统设置允许「跨设备打字」显示在其他应用上层。");
+                }
+            }
+        });
+    }
+
+    private void launchFloatingInput(String origin) {
+        try {
+            startForegroundService(new Intent(this, FloatingInputService.class).putExtra(FloatingInputService.ORIGIN, origin));
+            showHome("悬浮球已开启。轻点输入，长按关闭。");
+            moveTaskToBack(true);
+        } catch (RuntimeException error) {
+            showHome("无法开启悬浮球，请检查系统悬浮窗权限后重试。");
+        }
     }
 
     private void requestScan() {
@@ -279,6 +321,14 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == OVERLAY_PERMISSION) {
+            String origin = pendingOverlay;
+            pendingOverlay = null;
+            if (origin != null && Settings.canDrawOverlays(this)) {
+                getWindow().getDecorView().post(() -> launchFloatingInput(origin));
+            }
+            return;
+        }
         if (request != QR_IMAGE || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         showHome("正在识别图片…");

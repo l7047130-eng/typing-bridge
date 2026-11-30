@@ -1,18 +1,18 @@
 # 跨设备打字
 
-手机或平板用自己习惯的输入法打字，Windows 通过系统输入法把内容写到当前光标。移动网页也可以当电脑触控板。
+手机或平板用自己习惯的输入法打字，文字和退格实时发送到 Windows 当前光标。Android 支持悬浮球输入，移动网页也可以当电脑触控板。
 
 ## 开源来源
 
 - **复用的代码**：浏览器加密库 `web/sodium.js` 来自 [PhoneMic `d0161bd`](https://github.com/franj/PhoneMic/commit/d0161bd488cc6bee797efd8344c8a2c42b5f4986)。Apache 2.0 及库内依赖的许可随项目放在 [`licenses/`](licenses/)。
-- **功能和交互参考**：手机成字、配对与触控板参考了 [LAN Wireless Keyboard `5841bbf`](https://github.com/ShingenF/lan-wireless-keyboard/commit/5841bbf8e6539a427d83936776288c39f96cca11)、[Remoboard `8d3b48c`](https://github.com/everettjf/remoboard/commit/8d3b48c463081c3e21af9abdaf1cee548b6af548) 和 [TwinDesk `2318e5a`](https://github.com/InukaAsith/TwinDesk/commit/2318e5a2db060941225efe822755aba35b365eb1)。跨设备打字实现了 Windows TSF 光标写入、移动网页、Android 客户端和多种连接方式。
+- **功能和交互参考**：手机成字、配对与触控板参考了 [LAN Wireless Keyboard `5841bbf`](https://github.com/ShingenF/lan-wireless-keyboard/commit/5841bbf8e6539a427d83936776288c39f96cca11)、[Remoboard `8d3b48c`](https://github.com/everettjf/remoboard/commit/8d3b48c463081c3e21af9abdaf1cee548b6af548) 和 [TwinDesk `2318e5a`](https://github.com/InukaAsith/TwinDesk/commit/2318e5a2db060941225efe822755aba35b365eb1)。跨设备打字实现了 Windows 光标写入、移动网页、Android 悬浮输入和多种连接方式。
 
 ## 安装包
 
 在 [GitHub Releases](https://github.com/l7047130-eng/typing-bridge/releases) 下载 Windows 安装程序和 Android APK。从源码构建的安装包会保存在 `dist/`。
 
-- **Windows 10 / 11 x64**：运行 `TypingBridge-Windows-x64-Setup.exe`，选择接收端的安装目录，再决定是否创建桌面快捷方式。开始菜单会添加「跨设备打字」。安装需要管理员权限，系统输入法组件保存在 Program Files。升级时会沿用接收端的原目录，如需换盘，请先退出接收端、切换到其他输入法并卸载旧版，再选择新目录安装。
-- **Android 8.0 及以上**：安装 `TypingBridge-Android.apk`。打开应用后可以扫描电脑二维码，也可以粘贴配对链接。应用内使用 Android WebView 打开同一套打字和触控板界面，并使用系统当前输入法。相机权限只在扫码时请求。
+- **Windows 10 / 11 x64**：运行 `TypingBridge-Windows-x64-Setup.exe`，可选择接收端的安装目录及桌面快捷方式。安装需要管理员权限。覆盖升级沿用原安装目录，并尝试移除本项目旧版的任务栏输入法条目。如需换盘，请先退出并卸载旧版，再选择新目录安装。
+- **Android 8.0 及以上**：安装 `TypingBridge-Android.apk` 后，可扫码或粘贴配对链接。配对后用「悬浮球」打字，也可以留在应用内使用触控板和收件箱。相机权限在扫码时请求，悬浮窗权限在首次开启悬浮球时请求。
 
 ### 应用内更新
 
@@ -22,13 +22,13 @@ Windows 接收端窗口和 Android 连接首页都有「应用更新」。点「
 
 ## 用手机在 Windows 光标处输入
 
-1. 打开接收端，手机或平板扫描二维码。Android 可在应用内扫码，其他设备可继续用浏览器。
-2. 在电脑点进要输入的位置，通过任务栏输入法菜单或 **Win + 空格** 选择「跨设备打字」。如果刚注册后列表尚未刷新，注销再登录，或到简体中文的语言选项里查看键盘列表。
-3. 手机页面选择「电脑光标」，用自己的输入法输入。点「写入电脑」整段上屏，或打开「选字后实时上屏」。电脑换输入框后会跟随新的焦点。发送瞬间切换窗口时，旧请求作废，草稿保留。
+1. 打开 Windows 接收端，手机或平板扫码并完成配对。电脑继续使用平时的输入法，在目标程序内点出输入光标。
+2. 在 Android 连接页点「悬浮球」，首次需要允许显示在其他应用上层。轻点小球弹出手机键盘，直接看电脑屏幕打字，选字、退格和输入法对当前段落的修改会随之发送。再点一次收起，长按关闭。
+3. 从手机浏览器连接时，可开启「实时输入和删除」。关闭这个选项后，仍可用「写入电脑」整段发送，或选其他设备收件箱。
 
 Android 相机扫码时可以轻点画面对焦，也可以用「从图片识别二维码」读取完整截图。识别到二维码后，相机会停止，屏幕中央显示结果。点「连接电脑」开始连接，也可直接点「重新扫码」。二维码过期时可在电脑上点「换二维码」。
 
-这版使用 Windows 文本服务框架（TSF）写入编辑区。没有可编辑光标时，可以改发电脑收件箱。已识别的密码区不接收写入。现代浏览器、自绘编辑器、管理员应用和受保护窗口的覆盖范围，以实机验收为准。退出接收端后，可用 Win + 空格切回原输入法。用 Windows 的「已安装的应用」可卸载接收端和输入法。
+手机发送的是当前光标处的键盘操作，请先在电脑上选好输入位置。配对后切换到其他窗口或控件，接收端会拒绝上一位置的迟到请求。接收端会跳过识别到的 Win32 密码框。部分管理员程序、受保护窗口或自绘编辑器可能拒绝 Windows 模拟键盘输入。[Microsoft SendInput 文档](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)
 
 ## 连接方式
 
@@ -75,8 +75,6 @@ Android 相机扫码时可以轻点画面对焦，也可以用「从图片识别
 ## 构建和测试
 
 ```powershell
-.\native\build-ime.cmd x64
-.\native\build-ime.cmd x86
 python -m unittest discover -s tests
 python tests/browser_smoke.py
 .\.tools\windows-build-venv\Scripts\python.exe packaging/build_windows.py
@@ -84,8 +82,8 @@ python packaging/build_android.py
 python packaging/build_update_manifest.py
 ```
 
-输入法编译需要 Visual Studio 的 C++ 桌面开发工作负载。Windows 打包使用 PyInstaller 和 NSIS 3.11。Android 打包使用 JDK、Android SDK Platform 35、Build Tools 35.0.0 和 ZXing Core 3.5.3。SDK 命令行工具和 NSIS 位于 `.tools/packaging`。Android 构建在 `.tools/signing` 保留本地签名材料，重打同一 APK 时应保留该目录以支持覆盖安装。浏览器测试需要 Playwright 和 Chrome。
+Windows 打包使用 PyInstaller 和 NSIS 3.11。Android 打包使用 JDK、Android SDK Platform 35、Build Tools 35.0.0 和 ZXing Core 3.5.3。SDK 命令行工具和 NSIS 位于 `.tools/packaging`。Android 构建在 `.tools/signing` 保留本地签名材料，重打同一 APK 时应保留该目录以支持覆盖安装。浏览器测试需要 Playwright 和 Chrome。
 
 发布时把生成的 `TypingBridge-Update.json` 和两个安装包一起上传到同一 GitHub Release。更新清单提供安装包的大小与 SHA-256，客户端通过发布附件检查更新。
 
-从源码启动 Windows 接收端可用「启动跨设备打字.cmd」。纯 x86 的 Windows 可从源码运行并单独使用管理员输入法注册脚本。
+从源码启动 Windows 接收端可用「启动跨设备打字.cmd」。

@@ -31,7 +31,7 @@ VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "TypingBridge"
 
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择接收端的安装目录。Windows 输入法组件保存在系统的 Program Files 目录。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择接收端的安装目录。"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallLocation
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom ShowInstallOptions
@@ -107,16 +107,33 @@ FunctionEnd
   ExecWait '$\"$SYSDIR\netsh.exe$\" advfirewall firewall delete rule name=$\"${LAN_RULE}$\" dir=in program=$\"$INSTDIR\TypingBridge.exe$\"' $0
 !macroend
 
+!macro RemoveLegacyIme
+  !insertmacro UnregisterLegacyIme "x64" "Sysnative"
+  !insertmacro UnregisterLegacyIme "x86" "SysWOW64"
+  RMDir /REBOOTOK "${IME_DIR}"
+!macroend
+
+!macro UnregisterLegacyIme Architecture SystemFolder
+  ${If} ${FileExists} "${IME_DIR}\${Architecture}\TypingBridgeIME.dll"
+    ClearErrors
+    ExecWait '$\"$WINDIR\${SystemFolder}\regsvr32.exe$\" /u /s $\"${IME_DIR}\${Architecture}\TypingBridgeIME.dll$\"' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == 0
+      Delete /REBOOTOK "${IME_DIR}\${Architecture}\TypingBridgeIME.dll"
+      RMDir /REBOOTOK "${IME_DIR}\${Architecture}"
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "旧版输入法暂时无法移除。请切换到你平时使用的输入法并注销后，再运行新版安装程序。" /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 Section "安装" Main
+  !insertmacro RemoveLegacyIme
   SetOutPath "$INSTDIR"
   SetOverwrite ifnewer
   File /r "${PAYLOAD}\*"
-  ; The registered IME and elevated uninstaller stay in Program Files.
-  SetOutPath "${IME_DIR}\x86"
-  File "${ROOT}\native\bin\x86\TypingBridgeIME.dll"
-  SetOutPath "${IME_DIR}\x64"
-  File "${ROOT}\native\bin\x64\TypingBridgeIME.dll"
 
+  SetOutPath "${SYSTEM_DIR}"
   WriteUninstaller "${SYSTEM_DIR}\Uninstall.exe"
   WriteRegStr HKLM "${APP_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKLM "${APP_KEY}" "InstallLocation" "$INSTDIR"
@@ -126,17 +143,6 @@ Section "安装" Main
   WriteRegStr HKLM "${APP_KEY}" "UninstallString" '$\"${SYSTEM_DIR}\Uninstall.exe$\"'
   WriteRegDWORD HKLM "${APP_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${APP_KEY}" "NoRepair" 1
-  ClearErrors
-  ExecWait '$\"$WINDIR\SysWOW64\regsvr32.exe$\" /s $\"${IME_DIR}\x86\TypingBridgeIME.dll$\"' $0
-  IfErrors failed
-  StrCmp $0 0 0 failed
-  ExecWait '$\"$WINDIR\Sysnative\regsvr32.exe$\" /s $\"${IME_DIR}\x64\TypingBridgeIME.dll$\"' $0
-  IfErrors failed
-  StrCmp $0 0 done
-  failed:
-    MessageBox MB_OK|MB_ICONSTOP "Windows 输入法注册失败。请退出接收端，切回其他输入法，再重新运行安装程序。"
-    Abort "Windows 输入法注册失败"
-  done:
   !insertmacro DeleteLanFirewallRule
   ${If} $LanFirewall == ${BST_CHECKED}
     ClearErrors
