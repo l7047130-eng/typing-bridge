@@ -1,11 +1,13 @@
 from io import StringIO
 import json
 from pathlib import Path
+import socket
 import ssl
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from app import lan_addresses
 from typing_connections import HTTPS, LAN, ConnectionSetupError, Connections, check_public_url, https_origin
 from typing_http import TypingServer
 from typing_hub import Hub
@@ -31,6 +33,36 @@ class ConnectionTests(TestCase):
         self.assertFalse(self.server.accepts_origin("https://foreign.example.com", "localhost:8765"))
         self.connections.close()
         self.assertFalse(self.server.accepts_origin("https://typing.example.com", "localhost:8765"))
+
+    def test_lan_discovery_skips_a_proxy_virtual_adapter(self):
+        local = ("198.18.0.1", "192.168.43.10", "100.64.1.2", "127.0.0.1", "169.254.10.1")
+        entries = [(socket.AF_INET, 0, 0, "", (address, 0)) for address in local]
+        with patch("app.socket.socket") as probe, patch("app.socket.getaddrinfo", return_value=entries):
+            probe.return_value.__enter__.return_value.getsockname.return_value = ("198.18.0.1", 0)
+            self.assertEqual(lan_addresses(), ["192.168.43.10", "100.64.1.2"])
+
+    def test_lan_refresh_preserves_manual_selection_and_rotates_stale_qr(self):
+        wifi, hotspot = "http://10.0.0.9:8765", "http://192.168.43.10:8765"
+        self.connections.update_lan_addresses([wifi, hotspot])
+        self.assertEqual(self.connections.view()[:2], (LAN, wifi))
+        self.connections.select_lan_address(hotspot)
+        invite = self.server.hub.invite_link_token()
+        self.connections.update_lan_addresses([wifi, hotspot])
+        self.assertEqual(self.connections.view()[:2], (LAN, hotspot))
+        self.assertEqual(self.server.hub.invite_link_token(), invite)
+        self.connections.update_lan_addresses([wifi])
+        self.assertEqual(self.connections.view()[:2], (LAN, wifi))
+        self.assertNotEqual(self.server.hub.invite_link_token(), invite)
+        self.connections.update_lan_addresses([])
+        self.assertEqual(self.connections.view()[:2], (LAN, ""))
+
+    def test_lan_refresh_does_not_interrupt_an_active_https_connection(self):
+        address = "https://typing.example.com"
+        self.connections.publish(0, HTTPS, address)
+        previous = self.server.hub.invite_link_token()
+        self.connections.update_lan_addresses(["http://192.168.43.10:8765"])
+        self.assertEqual(self.connections.view()[:2], (HTTPS, address))
+        self.assertEqual(self.server.hub.invite_link_token(), previous)
 
     def test_fixed_domain_is_published_only_after_receiver_and_certificate_are_verified(self):
         address = "https://typing.example.com"

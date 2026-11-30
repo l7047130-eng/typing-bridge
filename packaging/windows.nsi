@@ -10,12 +10,14 @@ ManifestDPIAware true
 !define SYSTEM_DIR "$PROGRAMFILES64\TypingBridge"
 !define IME_DIR "${SYSTEM_DIR}\IME-1"
 !define SHORTCUT_NAME "${APP_NAME}.lnk"
+!define LAN_RULE "TypingBridge-LAN-TCP-8765"
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
 !define MUI_ABORTWARNING
 
 Var ExistingInstallDir
 Var DesktopShortcut
+Var LanFirewall
 
 Name "${APP_NAME}"
 OutFile "${OUTPUT}"
@@ -32,7 +34,7 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "TypingBridge"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择接收端的安装目录。Windows 输入法组件保存在系统的 Program Files 目录。"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallLocation
 !insertmacro MUI_PAGE_DIRECTORY
-Page custom ShowShortcutOptions
+Page custom ShowInstallOptions
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -56,6 +58,10 @@ Function .onInit
   ${If} ${FileExists} "$DESKTOP\${SHORTCUT_NAME}"
     StrCpy $DesktopShortcut ${BST_CHECKED}
   ${EndIf}
+  ReadRegDWORD $LanFirewall HKLM "${APP_KEY}" "LanFirewall"
+  ${If} $LanFirewall != ${BST_CHECKED}
+    StrCpy $LanFirewall ${BST_UNCHECKED}
+  ${EndIf}
 FunctionEnd
 
 Function ValidateInstallLocation
@@ -67,8 +73,8 @@ Function ValidateInstallLocation
   ${EndIf}
 FunctionEnd
 
-Function ShowShortcutOptions
-  !insertmacro MUI_HEADER_TEXT "快捷方式" "选择是否在桌面上添加快捷方式。"
+Function ShowInstallOptions
+  !insertmacro MUI_HEADER_TEXT "安装选项" "选择快捷方式及局域网连接权限。"
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
@@ -78,6 +84,12 @@ Function ShowShortcutOptions
   Pop $0
   ${NSD_SetState} $0 $DesktopShortcut
   ${NSD_OnClick} $0 SaveShortcutOptions
+  ${NSD_CreateCheckbox} 0 36u 100% 14u "允许手机通过 Windows 防火墙连接（含热点）"
+  Pop $0
+  ${NSD_SetState} $0 $LanFirewall
+  ${NSD_OnClick} $0 SaveLanFirewall
+  ${NSD_CreateLabel} 13u 54u 92% 28u "仅放行本地子网到本应用 TCP 8765 端口的连接。"
+  Pop $0
   nsDialogs::Show
 FunctionEnd
 
@@ -85,6 +97,15 @@ Function SaveShortcutOptions
   Pop $0
   ${NSD_GetState} $0 $DesktopShortcut
 FunctionEnd
+
+Function SaveLanFirewall
+  Pop $0
+  ${NSD_GetState} $0 $LanFirewall
+FunctionEnd
+
+!macro DeleteLanFirewallRule
+  ExecWait '$\"$SYSDIR\netsh.exe$\" advfirewall firewall delete rule name=$\"${LAN_RULE}$\" dir=in program=$\"$INSTDIR\TypingBridge.exe$\"' $0
+!macroend
 
 Section "安装" Main
   SetOutPath "$INSTDIR"
@@ -116,6 +137,20 @@ Section "安装" Main
     MessageBox MB_OK|MB_ICONSTOP "Windows 输入法注册失败。请退出接收端，切回其他输入法，再重新运行安装程序。"
     Abort "Windows 输入法注册失败"
   done:
+  !insertmacro DeleteLanFirewallRule
+  ${If} $LanFirewall == ${BST_CHECKED}
+    ClearErrors
+    ExecWait '$\"$SYSDIR\netsh.exe$\" advfirewall firewall add rule name=$\"${LAN_RULE}$\" dir=in action=allow program=$\"$INSTDIR\TypingBridge.exe$\" protocol=TCP localport=8765 remoteip=localsubnet profile=private,public' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == 0
+      WriteRegDWORD HKLM "${APP_KEY}" "LanFirewall" ${BST_CHECKED}
+    ${Else}
+      DeleteRegValue HKLM "${APP_KEY}" "LanFirewall"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Windows 未能添加局域网入站规则。请检查防火墙的管理策略，或使用 Android USB 或跨网络 HTTPS。" /SD IDOK
+    ${EndIf}
+  ${Else}
+    DeleteRegValue HKLM "${APP_KEY}" "LanFirewall"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   CreateShortCut "$SMPROGRAMS\${SHORTCUT_NAME}" "$INSTDIR\TypingBridge.exe"
   ${If} $DesktopShortcut == ${BST_CHECKED}
@@ -152,6 +187,7 @@ Section "Uninstall"
   RMDir /REBOOTOK "${IME_DIR}\x86"
   RMDir /REBOOTOK "${IME_DIR}\x64"
   RMDir /REBOOTOK "${IME_DIR}"
+  !insertmacro DeleteLanFirewallRule
   !include "${UNINSTALL_PAYLOAD}"
   Delete "$SMPROGRAMS\${SHORTCUT_NAME}"
   Delete "$DESKTOP\${SHORTCUT_NAME}"

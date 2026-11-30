@@ -96,8 +96,13 @@ class ReceiverWindow:
         self.link_info.pack(fill="x", pady=(3, 4))
         self.qr = tk.Label(pairing, bg=CARD, highlightthickness=0)
         self.qr.pack(padx=5)
-        self.link_address = self.label(pairing, color=MUTED, wraplength=206, justify="left")
-        self.link_address.pack(fill="x", pady=(2, 8))
+        address_row = tk.Frame(pairing, bg=CARD)
+        address_row.pack(fill="x", pady=(2, 8))
+        self.link_address = self.label(address_row, color=MUTED, wraplength=206, justify="left")
+        self.link_address.pack(fill="x")
+        self.lan_address = ttk.Combobox(address_row, state="readonly", width=23)
+        self.lan_address.bind("<<ComboboxSelected>>", lambda _event: self.connections.select_lan_address(
+            self.lan_address.get() if self.lan_address.current() > 0 else None))
         invite_row = tk.Frame(pairing, bg=CARD)
         invite_row.pack(fill="x")
         self.copy_link = ttk.Button(invite_row, text="复制连接", command=self.copy_invite)
@@ -268,7 +273,7 @@ class ReceiverWindow:
 
     def copy_invite(self):
         _, address, pending, _ = self.connections.view()
-        if not pending:
+        if address and not pending:
             self.clipboard(self.url(address))
             self.status.configure(text="已复制一次性配对链接。")
 
@@ -336,19 +341,30 @@ class ReceiverWindow:
     def render_connection(self):
         link = self.connections.view()
         mode, address, pending, error = link
-        if link != self.last_link:
+        options, selection = self.connections.lan_view()
+        state = (link, options, selection)
+        if state != self.last_link:
             labels = {
-                LAN: "设备需能在同一 Wi-Fi、热点或虚拟组网内互相访问",
+                LAN: ("手机需能访问下方电脑地址。地址不可达时可试 USB 或跨网络 HTTPS。"
+                      if address else "正在查找局域网地址。请确认电脑已连上 Wi-Fi、热点或虚拟组网。"),
                 USB: "通过已授权的 USB 数据线连接",
                 HTTPS: "可在手机流量或其他网络上使用",
             }
             self.link_info.configure(text=error or (f"正在启动 {pending}…" if pending else labels[mode]))
-            self.link_address.configure(text="" if pending else address)
-            self.copy_link.configure(state="disabled" if pending else "normal")
+            if not pending and mode == LAN and len(options) > 1:
+                self.link_address.pack_forget()
+                self.lan_address.configure(values=(f"自动 · {options[0].removeprefix('http://')}", *options))
+                self.lan_address.current(options.index(selection) + 1 if selection in options else 0)
+                self.lan_address.pack(fill="x")
+            else:
+                self.lan_address.pack_forget()
+                self.link_address.configure(text="" if pending else address)
+                self.link_address.pack(fill="x")
+            self.copy_link.configure(state="disabled" if pending or not address else "normal")
             if not pending and self.link_mode.get() != mode:
                 self.link_mode.set(mode)
-            self.last_link = link
-        invite = None if pending else self.url(address)
+            self.last_link = state
+        invite = self.url(address) if address and not pending else None
         if invite == self.invite:
             return
         self.invite = invite

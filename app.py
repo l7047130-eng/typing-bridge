@@ -12,24 +12,30 @@ from typing_connections import Connections, https_origin
 from typing_settings import HttpsSettings
 
 
-def lan_address():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        try:
-            # Selecting a route for an unconnected UDP datagram does not send one.
-            probe.connect(("1.1.1.1", 80))
-            address = probe.getsockname()[0]
-            if not address.startswith("127."):
-                return address
-        except OSError:
-            pass
+LAN_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+VIRTUAL_LAN = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def lan_addresses():
+    preferred = None
     try:
-        return next(
-            (entry[4][0] for entry in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
-             if not entry[4][0].startswith(("127.", "169.254."))),
-            "127.0.0.1",
-        )
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            # A UDP connect selects a local route without sending a packet.
+            probe.connect(("1.1.1.1", 80))
+            preferred = ipaddress.IPv4Address(probe.getsockname()[0])
     except OSError:
-        return "127.0.0.1"
+        pass
+    try:
+        candidates = {ipaddress.IPv4Address(entry[4][0])
+                      for entry in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    except OSError:
+        candidates = set()
+    if preferred is not None:
+        candidates.add(preferred)
+    local = [address for address in candidates
+             if address in VIRTUAL_LAN or any(address in network for network in LAN_NETWORKS)]
+    # Prefer ordinary LAN addresses over overlay VPN addresses.
+    return [str(address) for address in sorted(local, key=lambda ip: (ip in VIRTUAL_LAN, ip != preferred, ip))]
 
 
 def main():
@@ -65,10 +71,20 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     https_settings = HttpsSettings(override=args.public_url)
-    connections = Connections(f"http://{args.address or lan_address()}:{server.server_port}", server,
-                              https_settings.address)
+    explicit_address = f"http://{args.address}:{server.server_port}" if args.address else ""
+    connections = Connections(explicit_address, server, https_settings.address)
+    stop_network_scan = threading.Event()
+
+    def refresh_lan():
+        while not stop_network_scan.is_set():
+            connections.update_lan_addresses([f"http://{address}:{server.server_port}" for address in lan_addresses()])
+            stop_network_scan.wait(4)
+
+    if not explicit_address:
+        threading.Thread(target=refresh_lan, daemon=True).start()
 
     def close_server():
+        stop_network_scan.set()
         hub.enable_pointer(False)
         connections.close()
         server.shutdown()

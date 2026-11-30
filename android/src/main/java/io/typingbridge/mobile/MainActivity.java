@@ -17,6 +17,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -28,6 +29,7 @@ import android.view.WindowManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -61,6 +63,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     private final AtomicBoolean decoding = new AtomicBoolean();
     private SharedPreferences preferences;
     private WebView web;
+    private FrameLayout scanPage;
     private TextureView cameraView;
     private SurfaceTexture previewSurface;
     private Camera camera;
@@ -100,6 +103,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
     private void showHome(String message) {
         scanning = false;
+        scanPage = null;
         closeCamera();
         closeWeb();
         cameraView = null;
@@ -176,6 +180,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
     private void showConnection(ServerAddress connection, boolean recognized) {
         scanning = false;
+        scanPage = null;
         closeCamera();
         closeWeb();
         cameraView = null;
@@ -186,7 +191,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         bar.setPadding(dp(10), dp(3), dp(10), dp(3));
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.addView(button("返回连接", false, () -> showHome("")));
-        String connecting = recognized ? "已识别二维码，正在连接…" : "连接中…";
+        String connecting = "连接中…";
         TextView status = text(connecting, 14, muted, false);
         status.setPadding(dp(12), 0, 0, 0);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -217,11 +222,35 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) status.setText("连接失败，请检查电脑接收端和当前网络");
+                if (request.isForMainFrame()) {
+                    String message = connection.origin.getScheme().equals("http")
+                            && !"127.0.0.1".equals(connection.origin.getHost())
+                            ? "手机无法访问这个电脑地址。请检查 Windows 防火墙、本机地址和网络是否允许设备互访。也可用 Android USB 或跨网络 HTTPS。"
+                            : "无法连接电脑，请检查接收端和当前连接方式。";
+                    failed(view, message);
+                }
             }
 
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
-                if (request.isForMainFrame()) status.setText("连接失败（HTTP " + error.getStatusCode() + "）");
+                if (request.isForMainFrame()) failed(view, "电脑地址返回 HTTP " + error.getStatusCode() + "。");
+            }
+
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                handler.cancel();
+                String failedUrl = error.getUrl();
+                if (failedUrl != null && connection.origin.toASCIIString().equals(failedUrl.split("#", 2)[0])) {
+                    failed(view, "HTTPS 证书验证失败，请核对电脑接收端的固定域名。");
+                }
+            }
+
+            private void failed(WebView view, String message) {
+                if (!recognized) {
+                    status.setText(message);
+                    return;
+                }
+                view.post(() -> {
+                    if (web == view) showScanResult(connection, message);
+                });
             }
         });
         holder.addView(web, new LinearLayout.LayoutParams(
@@ -258,12 +287,18 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
                 String decoded = readQrImage(uri);
                 ServerAddress address = ServerAddress.parse(decoded, true);
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && !isFinishing() && !scanning && web == null) showConnection(address, true);
+                    if (!isDestroyed() && !isFinishing() && scanPage == null && web == null) {
+                        showScanResult(address, "");
+                    }
                 });
             } catch (IOException | ReaderException | SecurityException error) {
                 qrImageError("未能识别图片中的二维码，请选一张清晰的完整截图。");
             } catch (URISyntaxException error) {
-                qrImageError("已识别二维码，请选择电脑端的配对二维码。");
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && !isFinishing() && scanPage == null && web == null) {
+                        showScanResult(null, error.getReason());
+                    }
+                });
             }
         });
     }
@@ -296,7 +331,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
     private void qrImageError(String message) {
         runOnUiThread(() -> {
-            if (!isDestroyed() && !isFinishing() && !scanning && web == null) showHome(message);
+            if (!isDestroyed() && !isFinishing() && scanPage == null && web == null) showHome(message);
         });
     }
 
@@ -309,8 +344,10 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
 
     private void showScanner() {
         scanning = true;
+        closeCamera();
         closeWeb();
         FrameLayout holder = new FrameLayout(this);
+        scanPage = holder;
         holder.setBackgroundColor(Color.BLACK);
         cameraView = new TextureView(this);
         cameraView.setSurfaceTextureListener(this);
@@ -331,6 +368,58 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
                 scanStatus.setText("仍在识别，请把二维码完整放进画面，或轻点对焦。");
             }
         }, 7000);
+    }
+
+    private void showScanResult(ServerAddress address, String message) {
+        scanning = false;
+        closeCamera();
+        closeWeb();
+        cameraView = null;
+        FrameLayout screen = scanPage;
+        if (screen == null) {
+            screen = new FrameLayout(this);
+            scanPage = screen;
+            setContentView(screen);
+        } else {
+            screen.removeAllViews();
+        }
+        screen.setBackgroundColor(background);
+        LinearLayout center = column();
+        center.setBackground(card(panel, 18));
+        center.setPadding(dp(19), dp(19), dp(19), dp(19));
+        TextView heading = text("已识别二维码", 22, foreground, true);
+        heading.setGravity(Gravity.CENTER);
+        heading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        center.addView(heading, matchWrap());
+        if (address != null) {
+            addSpace(center, 7);
+            TextView target = text(address.origin.toASCIIString(), 14, muted, false);
+            target.setGravity(Gravity.CENTER);
+            center.addView(target, matchWrap());
+        }
+        if (!message.isEmpty()) {
+            addSpace(center, 7);
+            TextView detail = text(message, 14, foreground, false);
+            detail.setGravity(Gravity.CENTER);
+            center.addView(detail, matchWrap());
+        }
+        addSpace(center, 13);
+        if (address != null) {
+            center.addView(button(message.isEmpty() ? "连接电脑" : "重试连接", true,
+                    () -> showConnection(address, true)), matchWrap());
+            addSpace(center, 7);
+        }
+        center.addView(button("重新扫码", address == null, this::requestScan), matchWrap());
+        addSpace(center, 7);
+        center.addView(button("返回主页", false, () -> showHome("")), matchWrap());
+        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        layout.setMargins(dp(23), dp(12), dp(23), dp(12));
+        FrameLayout content = new FrameLayout(this);
+        content.addView(center, layout);
+        ScrollView viewport = new ScrollView(this);
+        viewport.setFillViewport(true);
+        viewport.addView(content, new FrameLayout.LayoutParams(-1, -2));
+        screen.addView(viewport, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void startCamera(SurfaceTexture surface) {
@@ -438,12 +527,12 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
                 String result = QrScanner.readFrame(luma, width, height);
                 ServerAddress connection = ServerAddress.parse(result, true);
                 runOnUiThread(() -> {
-                    if (active && scanning && epoch == cameraEpoch) showConnection(connection, true);
+                    if (active && scanning && epoch == cameraEpoch) showScanResult(connection, "");
                 });
             } catch (URISyntaxException invalid) {
                 runOnUiThread(() -> {
                     if (active && scanning && epoch == cameraEpoch) {
-                        scanStatus.setText("已识别二维码。" + invalid.getReason());
+                        showScanResult(null, invalid.getReason());
                     }
                 });
             } catch (ReaderException ignored) {
@@ -499,7 +588,7 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
     }
 
     @Override public void onBackPressed() {
-        if (scanning || web != null) showHome("");
+        if (scanPage != null || web != null) showHome("");
         else super.onBackPressed();
     }
 

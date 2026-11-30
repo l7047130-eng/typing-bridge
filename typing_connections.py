@@ -79,6 +79,8 @@ def check_public_url(address, instance_id):
 class Connections:
     def __init__(self, local_address, server, public_url=None):
         self.local = local_address
+        self.local_options = (local_address,) if local_address else ()
+        self.local_selection = None
         self.server = server
         self.custom = https_origin(public_url) if public_url else None
         self.lock = threading.RLock()
@@ -93,6 +95,33 @@ class Connections:
     def view(self):
         with self.lock:
             return self.mode, self.address, self.started, self.error
+
+    def lan_view(self):
+        with self.lock:
+            return self.local_options, self.local_selection
+
+    def update_lan_addresses(self, addresses):
+        with self.lock:
+            self.local_options = tuple(addresses)
+            if self.local_selection not in self.local_options:
+                self.local_selection = None
+            self.refresh_lan_address()
+
+    def select_lan_address(self, address):
+        with self.lock:
+            if address is None or address in self.local_options:
+                self.local_selection = address
+                self.refresh_lan_address()
+
+    def refresh_lan_address(self):
+        address = self.local_selection or next(iter(self.local_options), "")
+        if address == self.local:
+            return
+        self.local = address
+        if self.mode == LAN:
+            self.address = address
+            if not self.started:
+                self.server.hub.rotate_invite()
 
     def choose(self, mode):
         with self.lock:
