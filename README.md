@@ -73,8 +73,11 @@ python -m unittest discover -s tests
 python tests/browser_smoke.py
 .\.tools\windows-build-venv\Scripts\python.exe packaging/build_windows.py
 python packaging/build_android.py
+python packaging/build_update_manifest.py
 ```
 
 输入法编译需要 Visual Studio 的 C++ 桌面开发工作负载。Windows 打包使用 PyInstaller 和 NSIS 3.11。Android 打包使用 JDK、Android SDK Platform 35、Build Tools 35.0.0 和 ZXing Core 3.5.3。SDK 命令行工具和 NSIS 位于 `.tools/packaging`。Android 构建在 `.tools/signing` 保留本地签名材料，重打同一 APK 时应保留该目录以支持覆盖安装。浏览器测试需要 Playwright 和 Chrome。
+
+发布时把生成的 `TypingBridge-Update.json` 和两个安装包一起上传到同一 GitHub Release。更新清单提供安装包的大小与 SHA-256，客户端通过发布附件检查更新。
 
 从源码启动 Windows 接收端可用「启动跨设备打字.cmd」。纯 x86 的 Windows 可从源码运行并单独使用管理员输入法注册脚本。

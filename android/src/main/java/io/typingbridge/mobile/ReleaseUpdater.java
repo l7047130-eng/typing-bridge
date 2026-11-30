@@ -23,12 +23,13 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 @SuppressWarnings("deprecation")
 final class ReleaseUpdater {
     private static final String RELEASES = "https://github.com/l7047130-eng/typing-bridge/releases";
     static final String RELEASE_PAGE = RELEASES + "/latest";
-    private static final String API = "https://api.github.com/repos/l7047130-eng/typing-bridge/releases";
+    private static final String MANIFEST = "TypingBridge-Update.json";
     private static final String APK = "TypingBridge-Android.apk";
     private static final String BINARY = "application/octet-stream";
     private static final long MAX_SIZE = 128L * 1024 * 1024;
@@ -50,7 +51,7 @@ final class ReleaseUpdater {
     }
 
     static Update check(String current) throws IOException {
-        HttpURLConnection connection = open(new URL(API + "/latest"), "application/vnd.github+json");
+        HttpURLConnection connection = openRelease(RELEASE_PAGE + "/download/" + MANIFEST, MANIFEST);
         try {
             requireSuccess(connection.getResponseCode());
             try (InputStream source = connection.getInputStream()) {
@@ -106,7 +107,7 @@ final class ReleaseUpdater {
         if (!folder.isDirectory() && !folder.mkdirs()) throw new UpdateFailure("无法创建安装包缓存。");
         File pending = File.createTempFile("download-", ".apk", folder);
         try {
-            HttpURLConnection connection = assetConnection(update);
+            HttpURLConnection connection = openRelease(RELEASES + "/download/v" + update.version + "/" + APK, APK);
             try {
                 requireSuccess(connection.getResponseCode());
                 MessageDigest hash = sha256();
@@ -136,41 +137,48 @@ final class ReleaseUpdater {
         }
     }
 
-    private static HttpURLConnection assetConnection(Update update) throws IOException {
-        HttpURLConnection connection = open(new URL(RELEASES + "/download/v" + update.version + "/" + APK), BINARY);
-        try {
-            int status = connection.getResponseCode();
-            if (status == HttpURLConnection.HTTP_OK) return connection;
-            if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
-                requireSuccess(status);
+    private static HttpURLConnection openRelease(String address, String name) throws IOException {
+        URL current = new URL(address);
+        for (int hops = 0; hops < 4; hops++) {
+            HttpURLConnection connection = open(current);
+            boolean keepOpen = false;
+            try {
+                int status = connection.getResponseCode();
+                if (status == HttpURLConnection.HTTP_OK) {
+                    keepOpen = true;
+                    return connection;
+                }
+                if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
+                    requireSuccess(status);
+                }
+                String location = connection.getHeaderField("Location");
+                URL target = location == null ? null : new URL(current, location);
+                if (target == null || !isGithubAsset(target, name)) throw new UpdateFailure("GitHub 下载地址无效。");
+                current = target;
+            } finally {
+                if (!keepOpen) connection.disconnect();
             }
-            String location = connection.getHeaderField("Location");
-            URL target = location == null ? null : new URL(location);
-            if (target == null || !isGithubAsset(target)) throw new UpdateFailure("GitHub 安装包的下载地址无效。");
-            HttpURLConnection hosted = open(target, BINARY);
-            connection.disconnect();
-            return hosted;
-        } catch (IOException error) {
-            connection.disconnect();
-            throw error;
         }
+        throw new UpdateFailure("GitHub 下载地址重定向过多，请打开发布页。");
     }
 
-    static boolean isGithubAsset(URL target) {
+    private static boolean isGithubAsset(URL target, String name) {
         String host = target.getHost().toLowerCase(Locale.ROOT);
+        boolean releasePath = "github.com".equals(host) && target.getPath().matches(
+                "/l7047130-eng/typing-bridge/releases/download/v[0-9.]+/" + Pattern.quote(name));
         return "https".equals(target.getProtocol()) && target.getUserInfo() == null
                 && (target.getPort() == -1 || target.getPort() == 443)
-                && ("release-assets.githubusercontent.com".equals(host) || "objects.githubusercontent.com".equals(host)
+                && (releasePath || "release-assets.githubusercontent.com".equals(host) || "objects.githubusercontent.com".equals(host)
                     || "github-releases.githubusercontent.com".equals(host));
     }
 
-    private static HttpURLConnection open(URL url, String accept) throws IOException {
+    private static HttpURLConnection open(URL url) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(15000);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("User-Agent", "TypingBridge-Updater");
-        connection.setRequestProperty("Accept", accept);
+        connection.setRequestProperty("Accept", BINARY);
         return connection;
     }
 

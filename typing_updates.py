@@ -8,14 +8,14 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 RELEASES = "https://github.com/l7047130-eng/typing-bridge/releases"
 RELEASE_PAGE = f"{RELEASES}/latest"
-API = "https://api.github.com/repos/l7047130-eng/typing-bridge/releases"
+MANIFEST = "TypingBridge-Update.json"
 INSTALLER = "TypingBridge-Windows-x64-Setup.exe"
 MAX_SIZE = 256 * 1024 * 1024
 HOSTED_ASSETS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com",
@@ -38,7 +38,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request(url, accept="application/vnd.github+json"):
+def request(url, accept="application/octet-stream"):
     headers = {"Accept": accept, "User-Agent": "TypingBridge-Updater"}
     return build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=15)
 
@@ -57,7 +57,7 @@ def github_error(error):
 
 def check_update():
     try:
-        with request(f"{API}/latest") as response:
+        with release_download(f"{RELEASE_PAGE}/download/{MANIFEST}", MANIFEST) as response:
             release = json.loads(response.read(512 * 1024))
         version = release["tag_name"].removeprefix("v")
         if version_tuple(version) <= version_tuple(VERSION):
@@ -76,19 +76,31 @@ def check_update():
         raise UpdateError("GitHub 发布版本缺少有效的 Windows 安装包或校验值。") from error
 
 
+def release_download(url, name):
+    for _ in range(4):
+        try:
+            return request(url)
+        except HTTPError as error:
+            if error.code not in (301, 302, 303, 307, 308):
+                raise
+            target = error.headers.get("Location")
+            error.close()
+            if not target:
+                raise UpdateError("GitHub 下载地址无效。") from error
+            url = urljoin(url, target)
+            redirect = urlsplit(url)
+            release_path = re.fullmatch(
+                r"/l7047130-eng/typing-bridge/releases/download/v[0-9.]+/" + re.escape(name), redirect.path,
+            )
+            hosted = redirect.hostname in HOSTED_ASSETS or (redirect.hostname == "github.com" and release_path)
+            if (redirect.scheme != "https" or not hosted
+                    or redirect.username is not None or redirect.port not in (None, 443)):
+                raise UpdateError("GitHub 下载地址无效。") from error
+    raise UpdateError("GitHub 下载地址重定向过多，请打开发布页。")
+
+
 def asset_response(update):
-    try:
-        return request(f"{RELEASES}/download/v{update.version}/{INSTALLER}", accept="application/octet-stream")
-    except HTTPError as error:
-        target = error.headers.get("Location", "")
-        if error.code not in (301, 302, 303, 307, 308):
-            raise
-        error.close()
-        redirect = urlsplit(target)
-        if (redirect.scheme != "https" or redirect.hostname not in HOSTED_ASSETS
-                or redirect.username is not None or redirect.port not in (None, 443)):
-            raise UpdateError("GitHub 安装包的下载地址无效。") from error
-        return request(target, accept="application/octet-stream")
+    return release_download(f"{RELEASES}/download/v{update.version}/{INSTALLER}", INSTALLER)
 
 
 def download_update(update, folder):

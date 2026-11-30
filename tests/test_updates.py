@@ -7,7 +7,8 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from typing_updates import INSTALLER, RELEASES, VERSION, Update, UpdateError, asset_response, check_update, download_update
+from typing_updates import INSTALLER, MANIFEST, RELEASE_PAGE, RELEASES, VERSION, Update, UpdateError
+from typing_updates import asset_response, check_update, download_update, release_download
 
 
 class UpdateTests(TestCase):
@@ -40,14 +41,24 @@ class UpdateTests(TestCase):
         with patch("typing_updates.request", side_effect=[redirect, BytesIO(self.payload)]) as request:
             with asset_response(self.update) as response:
                 self.assertEqual(response.read(), self.payload)
-            request.assert_any_call(source, accept="application/octet-stream")
-            request.assert_called_with(target, accept="application/octet-stream")
+            request.assert_any_call(source)
+            request.assert_called_with(target)
         redirect = HTTPError(source, 302, "Found", {"Location": "http://release-assets.githubusercontent.com/example"},
                              BytesIO())
         with patch("typing_updates.request", side_effect=redirect) as request:
             with self.assertRaises(UpdateError):
                 asset_response(self.update)
             request.assert_called_once()
+
+    def test_latest_manifest_can_redirect_via_the_versioned_release(self):
+        start = f"{RELEASE_PAGE}/download/{MANIFEST}"
+        versioned = f"{RELEASES}/download/v{self.version}/{MANIFEST}"
+        cdn = "https://release-assets.githubusercontent.com/manifest"
+        redirects = [HTTPError(start, 302, "Found", {"Location": versioned}, BytesIO()),
+                     HTTPError(versioned, 302, "Found", {"Location": cdn}, BytesIO())]
+        with patch("typing_updates.request", side_effect=[*redirects, BytesIO(b"{}")]):
+            with release_download(start, MANIFEST) as response:
+                self.assertEqual(response.read(), b"{}")
 
     def test_only_verified_download_becomes_an_installer(self):
         with TemporaryDirectory() as scratch:
