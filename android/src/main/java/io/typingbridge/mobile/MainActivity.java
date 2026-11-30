@@ -266,7 +266,8 @@ public final class MainActivity extends Activity implements TextureView.SurfaceT
         holder.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(holder);
-        Uri.Builder page = Uri.parse(connection.page.toASCIIString()).buildUpon();
+        Uri.Builder page = Uri.parse(connection.page.toASCIIString()).buildUpon()
+                .appendQueryParameter("client", "android");
         if (touchpad) page.appendQueryParameter("view", "touchpad");
         web.loadUrl(page.build().toString());
     }

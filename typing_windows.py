@@ -96,8 +96,15 @@ def key_press(key, flags=0):
     return (key_event(key=key, flags=flags), key_event(key=key, flags=flags | 2))
 
 
-def edit_text(target, delete, text, enter=False, arrow=None):
-    events = []
+def horizontal_keys(steps):
+    if steps:
+        key = ARROWS["left"] if steps < 0 else ARROWS["right"]
+        for _ in range(abs(steps)):
+            yield from key_press(key, flags=1)
+
+
+def edit_text(target, delete, text, enter=False, arrow=None, move_before=0, move_after=0):
+    events = list(horizontal_keys(move_before))
     for _ in range(delete):
         events.extend(key_press(8))
     encoded = text.encode("utf-16-le")
@@ -107,6 +114,7 @@ def edit_text(target, delete, text, enter=False, arrow=None):
             events.extend((key_event(key=0x10), *key_press(13), key_event(key=0x10, flags=2)))
         else:
             events.extend((key_event(scan=unit, flags=4), key_event(scan=unit, flags=6)))
+    events.extend(horizontal_keys(move_after))
     if enter:
         events.extend(key_press(13))
     if arrow:

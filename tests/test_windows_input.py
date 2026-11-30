@@ -65,6 +65,22 @@ class WindowsInputTests(unittest.TestCase):
                 patch.object(windows, "send_input", side_effect=capture):
             windows.edit_text(target, 0, "", arrow="left")
 
+    def test_caret_moves_before_text_edit_and_before_enter(self):
+        target = Target(3, 4, 5, "编辑器")
+
+        def capture(count, data, size):
+            self.assertEqual([(event.keyboard.key, event.keyboard.scan, event.keyboard.flags) for event in data], [
+                (0x25, 0, 1), (0x25, 0, 3), (0x25, 0, 1), (0x25, 0, 3),
+                (8, 0, 0), (8, 0, 2), (0, ord("中"), 4), (0, ord("中"), 6),
+                (0x27, 0, 1), (0x27, 0, 3), (13, 0, 0), (13, 0, 2),
+            ])
+            return count
+
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture):
+            windows.edit_text(target, 1, "中", enter=True, move_before=-2, move_after=1)
+
     def test_partial_newline_releases_enter_and_shift(self):
         target = Target(3, 4, 5, "编辑器")
         releases = []

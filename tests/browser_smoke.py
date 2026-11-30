@@ -63,7 +63,7 @@ def main():
             editor.fill(text)
             wait_for(lambda: (hub.desktop_state()["preview"] or {}).get("text") == text)
             assert not writes
-            phone.locator("#send").click()
+            phone.get_by_role("button", name="写入电脑").click()
             wait_for(lambda: writes == [(first, text)])
             expect(editor).to_have_value("")
             assert all("安静打字" not in body for body in sent_bodies)
@@ -71,12 +71,12 @@ def main():
             editor.fill("要保护的草稿")
             active[0] = None
             expect(phone.locator("#target-title")).to_contain_text("输入文字")
-            expect(phone.locator("#send")).to_be_disabled()
+            expect(phone.get_by_role("button", name="写入电脑")).to_be_disabled()
             active[0] = second
             expect(phone.locator("#target-title")).to_contain_text("新窗口")
             expect(editor).to_have_value("要保护的草稿")
             assert len(writes) == 1
-            phone.locator("#send").click()
+            phone.get_by_role("button", name="写入电脑").click()
             wait_for(lambda: len(writes) == 2)
             assert writes[-1] == (second, "要保护的草稿")
 
@@ -95,12 +95,12 @@ def main():
             }""")
             wait_for(lambda: len(writes) == 3)
             assert writes[-1] == (second, "你好")
-            expect(phone.locator("#send")).to_be_disabled()
+            expect(phone.get_by_role("button", name="发送")).to_be_enabled()
             editor.fill("你好呀🙂")
             wait_for(lambda: len(writes) == 4)
             assert writes[-1] == (second, "呀🙂")
             editor.fill("您好🙂")
-            wait_for(lambda: edits == [(second, 4, "您好🙂")])
+            wait_for(lambda: edits == [(second, 3, "您好", False, None, -1, 1)])
             assert len(writes) == 4
             editor.fill("")
             wait_for(lambda: edits[-1] == (second, 3, ""))
@@ -150,8 +150,44 @@ def main():
             wait_for(lambda: any(frame[5] is False for frame in mouse))
             assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-            phone.goto(address + "?android=1")
+            phone.goto(address + "?client=android")
             expect(phone.locator("#keyboard-panel")).to_be_visible()
+            expect(phone.locator("#live")).to_be_checked()
+            expect(phone.get_by_role("button", name="发送")).to_be_visible()
+            active[0] = None
+            expect(phone.locator("#send")).to_be_disabled()
+            editor.fill("等待电脑光标")
+            active[0] = second
+            wait_for(lambda: writes[-1] == (second, "等待电脑光标"))
+            phone.get_by_role("button", name="发送").click()
+            expect(editor).to_have_value("")
+            editor.fill("ABCD")
+            wait_for(lambda: writes[-1] == (second, "ABCD"))
+            middle = editor.evaluate("""input => {
+                const style = getComputedStyle(input);
+                const context = document.createElement("canvas").getContext("2d");
+                context.font = style.fontSize + " " + style.fontFamily;
+                return parseFloat(style.paddingLeft) + context.measureText("AB").width + 1;
+            }""")
+            editor.tap(position={"x": middle, "y": 19})
+            assert editor.evaluate("input => input.selectionStart") == 2
+            wait_for(lambda: edits[-1] == (second, 0, "", False, None, 0, -2))
+            editor.press("X")
+            expect(editor).to_have_value("ABXCD")
+            wait_for(lambda: writes[-1] == (second, "X"))
+            editor.press("Backspace")
+            expect(editor).to_have_value("ABCD")
+            wait_for(lambda: edits[-1] == (second, 1, ""))
+            editor.press("End")
+            wait_for(lambda: edits[-1] == (second, 0, "", False, None, 0, 2))
+            phone.get_by_role("button", name="发送").click()
+            wait_for(lambda: edits[-1] == (second, 0, "", True))
+            expect(editor).to_have_value("")
+
+            phone.locator("#live").uncheck()
+            editor.fill("手动发送")
+            phone.get_by_role("button", name="发送").click()
+            wait_for(lambda: edits[-1] == (second, 0, "手动发送", True))
             phone.goto(address + "?view=touchpad")
             expect(phone.locator("#mouse-panel")).to_be_visible()
             expect(phone.locator("#keyboard-panel")).to_be_hidden()
@@ -204,7 +240,7 @@ def main():
                 return keyboard.arrow("up", version);
             }""")
             wait_for(lambda: edits[-1] == (second, 0, "第一行\n第二行", False, "up"))
-            print("PASS | composition, live edits and deletion via floating input, caret following, relay and touchpad")
+            print("PASS | composition, in-app caret and Send, floating input, relay and touchpad")
             browser.close()
     finally:
         server.shutdown()

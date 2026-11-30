@@ -5,13 +5,15 @@ const draft = $("draft");
 const recipient = $("recipient");
 const live = $("live");
 const send = $("send");
+const write = $("write");
 const encode = new TextEncoder();
 const decode = new TextDecoder();
 const cursor = "cursor";
 const savedDevice = "typing-bridge-session";
 const pairTicket = new URLSearchParams(location.hash.slice(1)).get("pair");
-const floating = new URLSearchParams(location.search).get("floating") === "1";
-const initialTouchpad = new URLSearchParams(location.search).get("view") === "touchpad";
+const pageOptions = new URLSearchParams(location.search);
+const floating = pageOptions.get("floating") === "1";
+const initialTouchpad = pageOptions.get("view") === "touchpad";
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 
 let credentials = null;
@@ -27,13 +29,14 @@ let syncing = false;
 let composing = false;
 let editTimer = 0;
 let committed = "";
+let committedCaret = 0;
 let pending = null;
 let busy = false;
 let inDoubt = false;
 let claim = "";
 let extraDeletes = 0;
 let resetVersion = 0;
-if (floating) live.checked = true;
+if (floating || pageOptions.get("client") === "android") live.checked = true;
 
 const touchpad = window.createTouchpad({
   send(frame) {
@@ -140,15 +143,20 @@ function forgetDevice() {
 function acceptTarget(next) {
   if (!next) return;
   if (next.generation < target.generation) return;
+  let resumeDraft = false;
   if (next.generation !== target.generation) {
     clearTimeout(editTimer);
     if (live.checked && recipient.value === cursor && (committed || draft.value || extraDeletes)) {
-      discardLive();
-      feedback("电脑输入位置已切换，可以继续输入。");
+      resumeDraft = !floating && target.status !== "ready" && !committed && !pending && !inDoubt;
+      if (!resumeDraft) {
+        discardLive();
+        feedback("电脑输入位置已切换，可以继续输入。");
+      }
     }
   }
   target = next;
   renderComposer();
+  if (resumeDraft) scheduleEdit();
 }
 
 function setDevices(devices) {
@@ -173,7 +181,6 @@ function renderComposer() {
   const insert = recipient.value === cursor;
   const present = target.status === "ready";
   const editing = live.checked && insert;
-  const unsent = editing ? draft.value !== committed || extraDeletes > 0 : draft.value;
   const hasText = draft.value.length > 0;
   $("target-panel").hidden = !insert;
   $("target-title").textContent = present ? target.label : messages.ime_inactive;
@@ -182,10 +189,11 @@ function renderComposer() {
   recipient.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
   $("reset").disabled = busy || Boolean(pending) || !hasText;
   $("clear-inbox").disabled = busy || Boolean(pending) || !online;
-  send.textContent = pending ? "重试上一条" : insert
-    ? (editing ? "立即同步" : "写入电脑") : "发送文字";
+  write.hidden = !insert || editing;
+  write.disabled = busy || !online || Boolean(pending) || composing || inDoubt || !present || !hasText;
+  send.textContent = pending ? "重试上一条" : "发送";
   send.disabled = busy || !online || (!pending && (
-    composing || inDoubt || !unsent || (insert ? !present : !draft.value.trim())
+    composing || inDoubt || (insert ? !present : !draft.value.trim())
   ));
 }
 
@@ -264,7 +272,7 @@ async function sync() {
     $("pairing").hidden = true;
     $("workspace").hidden = false;
     connection(`${result.name} · 已连接`, true);
-    if (!wasOnline && draft.value) scheduleEdit();
+    if (!wasOnline && (draft.value || committed || extraDeletes)) scheduleEdit();
   } catch {
     online = false;
     touchpad.settings(false, 0, false);
@@ -292,7 +300,7 @@ function scheduleEdit() {
     if (composing || busy || pending || recipient.value !== cursor || target.status !== "ready"
       || generation !== target.generation) return;
     if (live.checked) {
-      if (draft.value !== committed || extraDeletes) await queueSend(true);
+      await queueSend(true);
       return;
     }
     try {
@@ -322,6 +330,7 @@ function discardLive() {
   clearTimeout(editTimer);
   draft.value = "";
   committed = "";
+  committedCaret = 0;
   extraDeletes = 0;
   resetVersion++;
   inDoubt = false;
@@ -336,13 +345,41 @@ function resetDraft(keepFeedback = false) {
   renderComposer();
 }
 
-function liveDelta(before, after) {
-  const split = (value) => segmenter ? Array.from(segmenter.segment(value), (item) => item.segment) : Array.from(value);
-  const old = split(before);
-  const next = split(after);
+function graphemes(value) {
+  return segmenter ? Array.from(segmenter.segment(value), (item) => item.segment) : Array.from(value);
+}
+
+function caretIndex(parts, offset) {
+  let index = 0;
+  for (const part of parts) {
+    if (offset < part.length) break;
+    offset -= part.length;
+    index++;
+  }
+  return index;
+}
+
+function liveDelta(full) {
+  const old = graphemes(committed);
+  const next = graphemes(full);
+  const offset = draft.selectionDirection === "backward" ? draft.selectionStart : draft.selectionEnd;
+  const caret = floating ? next.length : caretIndex(next, offset);
   let prefix = 0;
   while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++;
-  return { delete: old.length - prefix, text: next.slice(prefix).join("") };
+  let oldEnd = old.length;
+  let nextEnd = next.length;
+  while (!floating && oldEnd > prefix && nextEnd > prefix && old[oldEnd - 1] === next[nextEnd - 1]) {
+    oldEnd--;
+    nextEnd--;
+  }
+  const changedText = oldEnd > prefix || nextEnd > prefix || extraDeletes > 0;
+  return {
+    delete: oldEnd - prefix + extraDeletes,
+    text: next.slice(prefix, nextEnd).join(""),
+    move_before: changedText ? oldEnd - committedCaret : 0,
+    move_after: caret - (changedText ? nextEnd : committedCaret),
+    caret,
+  };
 }
 
 function canSubmit() {
@@ -357,13 +394,13 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
     const insert = recipient.value === cursor;
     const editing = insert && live.checked;
     const deletes = editing ? extraDeletes : 0;
-    const delta = editing ? liveDelta(committed, full) : { text: full, delete: 0 };
-    delta.delete += deletes;
-    if ((!delta.text && !delta.delete && !enter && !arrow) || (!insert && !delta.text.trim())) return;
+    const { caret, ...delta } = editing ? liveDelta(full) : { text: full };
+    if ((!delta.text && !delta.delete && !delta.move_before && !delta.move_after && !enter && !arrow)
+        || (!insert && !delta.text.trim())) return;
     if (insert && target.status !== "ready") return;
-    const payload = insert ? mutate(editing ? "edit" : "insert", { ...delta, enter, arrow, generation: target.generation })
+    const payload = insert ? mutate(editing || enter ? "edit" : "insert", { ...delta, enter, arrow, generation: target.generation })
       : mutate("relay", { text: delta.text, to: recipient.value });
-    pending = { payload, full, automatic, insert, editing, deletes, enter, arrow, version: resetVersion };
+    pending = { payload, full, automatic, insert, editing, deletes, caret, enter, arrow, version: resetVersion };
   }
   const transaction = pending;
   busy = true;
@@ -379,10 +416,11 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
       if (transaction.editing) {
         if (transaction.version === resetVersion) {
           committed = transaction.full;
+          committedCaret = transaction.caret;
           extraDeletes = Math.max(0, extraDeletes - transaction.deletes);
+          if ((transaction.enter || transaction.arrow) && draft.value === committed && !extraDeletes) discardLive();
         }
-        scheduleAgain = draft.value !== committed || extraDeletes > 0;
-        if ((transaction.enter || transaction.arrow) && !scheduleAgain) discardLive();
+        scheduleAgain = !floating || draft.value !== committed || extraDeletes > 0;
       } else {
         resetDraft(true);
       }
@@ -414,6 +452,14 @@ draft.addEventListener("input", (event) => {
   if (composing || event.isComposing) return;
   changed();
 });
+function caretChanged() {
+  if (!floating && live.checked && document.activeElement === draft && draft.selectionStart === draft.selectionEnd) {
+    scheduleEdit();
+  }
+}
+draft.addEventListener("selectionchange", caretChanged);
+draft.addEventListener("click", caretChanged);
+draft.addEventListener("keyup", caretChanged);
 recipient.addEventListener("change", () => {
   if (recipient.value !== cursor && target.status === "ready") {
     exchange("/api/session", credentials, mutate("preview", { text: "", generation: target.generation })).catch(() => {});
@@ -422,9 +468,13 @@ recipient.addEventListener("change", () => {
   renderComposer();
   scheduleEdit();
 });
-live.addEventListener("change", scheduleEdit);
+live.addEventListener("change", () => {
+  renderComposer();
+  scheduleEdit();
+});
 $("reset").addEventListener("click", () => resetDraft());
-send.addEventListener("click", () => queueSend(live.checked && recipient.value === cursor));
+write.addEventListener("click", () => queueSend());
+send.addEventListener("click", () => queueSend(false, recipient.value === cursor));
 
 window.typingBridgeLive = {
   state: () => ({

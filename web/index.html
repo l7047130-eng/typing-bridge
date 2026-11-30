@@ -46,15 +46,18 @@
           </div>
         </div>
 
-        <label for="draft" class="field-title">输入文字</label>
+        <div class="draft-heading">
+          <label for="draft" class="field-title">输入文字</label>
+          <button id="send" class="primary" type="button">发送</button>
+        </div>
         <textarea id="draft" maxlength="4000" rows="5" placeholder="用你平时的输入法打字…" enterkeyhint="enter"></textarea>
         <div class="actions">
           <label id="mode-label" class="mode">
             <input id="live" type="checkbox">
-            <span>实时输入和删除</span>
+            <span>实时同步</span>
           </label>
           <button type="button" id="reset" class="small">清空</button>
-          <button id="send" class="primary" type="button">写入电脑</button>
+          <button id="write" class="small" type="button" hidden>写入电脑</button>
         </div>
         <p class="subtle feedback" id="feedback" role="status"></p>
       </section>
