@@ -52,14 +52,22 @@ def main():
         if not shutil.which(command):
             raise SystemExit(f"Install a JDK and add {command} to PATH.")
 
-    for folder in (WORK, WORK / "classes", WORK / "dex", OUTPUT.parent):
+    for folder in (WORK, WORK / "classes", WORK / "dex", WORK / "generated", OUTPUT.parent):
         folder.mkdir(parents=True, exist_ok=True)
     classes, dex = WORK / "classes", WORK / "dex"
     compiled, resources = WORK / "resources.zip", WORK / "resources.apk"
     source_files = sorted((SOURCE / "java").rglob("*.java"))
-    run(android / "aapt2.exe", "compile", "--dir", relative(SOURCE / "res"), "-o", relative(compiled))
+    generated = WORK / "generated"
+    resource_archive = WORK / "resource-source.zip"
+    with ZipFile(resource_archive, "w", ZIP_DEFLATED) as resources_zip:
+        for file in sorted((SOURCE / "res").rglob("*")):
+            if file.is_file():
+                resources_zip.write(file, file.relative_to(SOURCE).as_posix())
+        resources_zip.write(ROOT / "web" / "icon.png", "res/drawable-nodpi/ic_typingbridge.png")
+    run(android / "aapt2.exe", "compile", "--no-crunch", "--zip", relative(resource_archive), "-o", relative(compiled))
     run(android / "aapt2.exe", "link", "-o", relative(resources), "-I", relative(platform),
-        "--manifest", relative(SOURCE / "AndroidManifest.xml"), relative(compiled))
+        "--manifest", relative(SOURCE / "AndroidManifest.xml"), "--java", relative(generated), relative(compiled))
+    source_files.append(generated / "io" / "typingbridge" / "mobile" / "R.java")
     run("javac", "--release", "8", "-encoding", "UTF-8", "-classpath", f"{relative(platform)};{relative(zxing)}",
         "-d", relative(classes), *(relative(file) for file in source_files))
     java_bundle = WORK / "typingbridge.jar"

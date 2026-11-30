@@ -1,15 +1,17 @@
 """Windows receiver window, pairing QR, and floating preview."""
 
 from datetime import datetime
+from pathlib import Path
 import queue
 import threading
 import tkinter as tk
 from tkinter import ttk
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 import pystray
 import qrcode
 
+from typing_connections import HTTPS, LAN, USB, ConnectionSetupError, check_public_url, https_origin
 from typing_hub import HubError
 from typing_windows import show_without_activation
 
@@ -22,14 +24,20 @@ ACCENT = "#2159d3"
 
 
 class ReceiverWindow:
-    def __init__(self, root, hub, connections, stop):
+    def __init__(self, root, hub, connections, stop, https_settings):
         self.root, self.hub, self.connections, self.stop = root, hub, connections, stop
+        self.https_settings = https_settings
         self.events = queue.SimpleQueue()
         self.closed = False
         self.invite = self.last_view = self.last_preview = None
         self.device_ids = []
         self.last_link = None
         self.root.title("跨设备打字")
+        with Image.open(Path(__file__).with_name("web") / "icon.png") as icon:
+            self.icon = icon.convert("RGBA")
+        self.window_icon = ImageTk.PhotoImage(self.icon.resize((48, 48), Image.Resampling.LANCZOS))
+        self.root.iconphoto(True, self.window_icon)
+        self.title_icon = ImageTk.PhotoImage(self.icon.resize((34, 34), Image.Resampling.LANCZOS))
         self.root.geometry("810x650")
         self.root.minsize(755, 615)
         self.root.configure(bg=BG)
@@ -62,6 +70,7 @@ class ReceiverWindow:
         outer.pack(fill="both", expand=True)
         top = tk.Frame(outer, bg=BG)
         top.pack(fill="x", pady=(0, 14))
+        tk.Label(top, image=self.title_icon, bg=BG).pack(side="left", padx=(0, 8))
         self.label(top, "跨设备打字", size=22, weight="bold", bg=BG).pack(side="left")
         ttk.Button(top, text="收起到托盘", command=self.minimize).pack(side="right")
 
@@ -74,12 +83,13 @@ class ReceiverWindow:
         pairing = self.card(left)
         pairing.pack(fill="x", pady=(0, 12))
         self.label(pairing, "手机或平板扫码", size=12, weight="bold").pack(fill="x")
-        self.link_mode = ttk.Combobox(pairing, state="readonly", width=22, values=[
-            "直连", "Android USB", "跨网络 HTTPS",
-        ])
+        modes = tk.Frame(pairing, bg=CARD)
+        modes.pack(fill="x", pady=(6, 4))
+        self.link_mode = ttk.Combobox(modes, state="readonly", width=14, values=(LAN, USB, HTTPS))
         self.link_mode.current(0)
-        self.link_mode.pack(fill="x", pady=(6, 4))
+        self.link_mode.pack(side="left", fill="x", expand=True)
         self.link_mode.bind("<<ComboboxSelected>>", lambda _event: self.connections.choose(self.link_mode.get()))
+        ttk.Button(modes, text="HTTPS 设置", command=self.open_https_settings).pack(side="left", padx=(5, 0))
         self.link_info = self.label(pairing, color=MUTED, wraplength=206, justify="left")
         self.link_info.pack(fill="x", pady=(3, 4))
         self.qr = tk.Label(pairing, bg=CARD, highlightthickness=0)
@@ -146,17 +156,106 @@ class ReceiverWindow:
         self.preview_body.pack(fill="x", padx=13, pady=(1, 11))
 
     def build_tray(self):
-        image = Image.new("RGB", (64, 64), ACCENT)
-        draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((10, 16, 54, 47), radius=7, outline="white", width=3)
-        for x in (17, 25, 33, 41):
-            draw.line((x, 24, x + 4, 24), fill="white", width=3)
-        draw.line((22, 36, 43, 36), fill="white", width=3)
+        image = self.icon.resize((64, 64), Image.Resampling.LANCZOS)
         self.tray = pystray.Icon("TypingBridge", image, "跨设备打字", pystray.Menu(
             pystray.MenuItem("打开", lambda: self.events.put("open"), default=True),
             pystray.MenuItem("退出", lambda: self.events.put("close")),
         ))
         threading.Thread(target=self.tray.run, daemon=True).start()
+
+    def open_https_settings(self):
+        settings = self.https_settings
+        dialog = tk.Toplevel(self.root, bg=CARD)
+        dialog.title("跨网络 HTTPS 设置")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        panel = self.card(dialog)
+        panel.pack(fill="both", expand=True)
+        method = tk.StringVar(dialog, "fixed" if settings.address else "temporary")
+        address = tk.StringVar(dialog, settings.address or "")
+        options = tk.Frame(panel, bg=CARD)
+        options.pack(fill="x", pady=(0, 8))
+        for name, value in (("临时地址", "temporary"), ("固定域名", "fixed")):
+            option = ttk.Radiobutton(options, text=name, variable=method, value=value)
+            option.pack(side="left", padx=(0, 13))
+            if settings.locked:
+                option.state(["disabled"])
+        self.label(panel, "HTTPS 地址（例如 https://typing.example.com）").pack(fill="x")
+        entry = ttk.Entry(panel, textvariable=address, width=47)
+        entry.pack(fill="x", pady=(4, 8))
+        initial = "当前地址由 --public-url 指定。" if settings.locked else settings.warning
+        status = self.label(panel, initial, color=MUTED, wraplength=352, justify="left", height=2)
+        status.pack(fill="x")
+        actions = tk.Frame(panel, bg=CARD)
+        actions.pack(fill="x", pady=(10, 0))
+        running = False
+
+        def save():
+            try:
+                settings.save(address.get() if method.get() == "fixed" else None)
+            except ValueError as error:
+                status.configure(text=str(error))
+            except OSError:
+                status.configure(text="无法保存 HTTPS 设置，请检查当前用户的文件权限。")
+            else:
+                self.connections.set_public_url(settings.address)
+                dialog.destroy()
+
+        def test():
+            nonlocal running
+            try:
+                origin = https_origin(address.get())
+            except ValueError as error:
+                status.configure(text=str(error))
+                return
+            result = queue.SimpleQueue()
+            running = True
+            status.configure(text="正在测试固定域名…")
+            testing.state(["disabled"])
+
+            def probe():
+                try:
+                    check_public_url(origin, self.connections.server.instance_id)
+                except ConnectionSetupError as error:
+                    result.put(str(error))
+                else:
+                    result.put("测试成功。域名已转发到当前接收端。")
+
+            def show_result():
+                nonlocal running
+                if not dialog.winfo_exists():
+                    return
+                try:
+                    message = result.get_nowait()
+                except queue.Empty:
+                    self.root.after(80, show_result)
+                    return
+                running = False
+                update_controls()
+                if method.get() == "fixed" and address.get().strip() == entered:
+                    status.configure(text=message)
+
+            entered = address.get().strip()
+            threading.Thread(target=probe, daemon=True).start()
+            self.root.after(80, show_result)
+
+        testing = ttk.Button(actions, text="测试连接", command=test)
+        testing.pack(side="left")
+        ttk.Button(actions, text="关闭" if settings.locked else "取消", command=dialog.destroy).pack(side="right")
+        if not settings.locked:
+            ttk.Button(actions, text="保存", style="Primary.TButton", command=save).pack(side="right", padx=(0, 5))
+
+        def update_controls(*_):
+            fixed = method.get() == "fixed"
+            entry.configure(state="readonly" if settings.locked else ("normal" if fixed else "disabled"))
+            testing.configure(state="normal" if fixed and not running else "disabled")
+            status.configure(text=initial)
+
+        method.trace_add("write", update_controls)
+        update_controls()
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.grab_set()
+        dialog.focus_set()
 
     def url(self, address):
         return f"{address}/#pair={self.hub.invite_link_token()}"
@@ -237,9 +336,9 @@ class ReceiverWindow:
         mode, address, pending, error = link
         if link != self.last_link:
             labels = {
-                "直连": "使用 Wi-Fi、手机热点或组网 VPN",
-                "Android USB": "通过已授权的 USB 数据线连接",
-                "跨网络 HTTPS": "可在手机流量或其他网络上使用",
+                LAN: "设备需能在同一 Wi-Fi、热点或虚拟组网内互相访问",
+                USB: "通过已授权的 USB 数据线连接",
+                HTTPS: "可在手机流量或其他网络上使用",
             }
             self.link_info.configure(text=error or (f"正在启动 {pending}…" if pending else labels[mode]))
             self.link_address.configure(text="" if pending else address)

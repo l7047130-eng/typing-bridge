@@ -25,6 +25,7 @@ ROUTES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/touchpad.js": ("touchpad.js", "text/javascript; charset=utf-8"),
     "/sodium.js": ("sodium.js", "text/javascript; charset=utf-8"),
+    "/icon.png": ("icon.png", "image/png"),
 }
 MAX_REQUEST = 42000
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{12,64}\Z")
@@ -64,6 +65,7 @@ class TypingServer(ThreadingHTTPServer):
         self.hub = hub
         self.slots = threading.BoundedSemaphore(32)
         self.external_origin = None
+        self.instance_id = b64(random(16))
         super().__init__(address, Handler)
 
     def set_external_origin(self, origin):
@@ -121,7 +123,11 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
 
     def do_GET(self):
-        asset = ROUTES.get(self.path.split("?", 1)[0])
+        path = self.path.split("?", 1)[0]
+        if path == "/api/status":
+            self.json(200, {"receiver": self.server.instance_id})
+            return
+        asset = ROUTES.get(path)
         if asset is None:
             self.json(404, {"error": "not_found"})
             return

@@ -39,6 +39,7 @@ def main():
         page.set_default_timeout(7000)
         page.on("pageerror", lambda error: print(f"Browser error: {error}", file=sys.stderr))
         page.goto(address + "#pair=" + hub.invite_link_token())
+        assert page.locator("h1 img").evaluate("image => image.naturalWidth") == 256
         expect(page.locator("#pair-form")).to_be_visible(timeout=5000)
         page.locator("#device-name").fill(name)
         page.locator("#pair-button").click()

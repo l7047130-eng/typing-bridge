@@ -1,10 +1,15 @@
+from io import StringIO
+import json
+from pathlib import Path
+import ssl
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
-from io import StringIO
 
-from typing_connections import Connections, https_origin
+from typing_connections import HTTPS, LAN, ConnectionSetupError, Connections, check_public_url, https_origin
 from typing_http import TypingServer
 from typing_hub import Hub
+from typing_settings import HttpsSettings
 
 
 class ConnectionTests(TestCase):
@@ -17,14 +22,57 @@ class ConnectionTests(TestCase):
 
     def test_https_proxy_accepts_only_the_configured_external_origin(self):
         self.assertEqual(https_origin("https://Typing.Example.com:443/"), "https://typing.example.com")
-        for bad in ("http://typing.example.com", "https://user@host", "https://host/a", "https://host/#key"):
+        for bad in ("http://typing.example.com", "https://user@host", "https://host/a", "https://host/#key",
+                    "https://host?", "https://bad host", "https://host:0"):
             with self.assertRaises(ValueError):
                 https_origin(bad)
-        self.connections.publish(0, "跨网络 HTTPS", "https://typing.example.com")
+        self.connections.publish(0, HTTPS, "https://typing.example.com")
         self.assertTrue(self.server.accepts_origin("https://typing.example.com", "localhost:8765"))
         self.assertFalse(self.server.accepts_origin("https://foreign.example.com", "localhost:8765"))
         self.connections.close()
         self.assertFalse(self.server.accepts_origin("https://typing.example.com", "localhost:8765"))
+
+    def test_fixed_domain_is_published_only_after_receiver_and_certificate_are_verified(self):
+        address = "https://typing.example.com"
+        with patch("typing_connections.HTTPSConnection") as client:
+            connection = client.return_value
+            response = connection.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"receiver":"different"}'
+            self.connections.started = HTTPS
+            self.connections.configure(0, HTTPS, address, None, None)
+            self.assertEqual(self.connections.view()[:3], (LAN, self.connections.local, ""))
+            self.assertIn("没有转发到当前", self.connections.view()[3])
+            self.assertIsNone(self.server.external_origin)
+
+            response.read.return_value = json.dumps({"receiver": self.server.instance_id}).encode()
+            self.connections.configure(0, HTTPS, address, None, None)
+            self.assertEqual(self.connections.view()[:2], (HTTPS, address))
+            self.assertEqual(self.server.external_origin, address)
+            connection.request.assert_called_with("GET", "/api/status")
+            connection.close.assert_called()
+
+            connection.request.side_effect = ssl.SSLCertVerificationError()
+            with self.assertRaisesRegex(ConnectionSetupError, "证书验证失败"):
+                check_public_url(address, self.server.instance_id)
+
+    def test_fixed_domain_probe_cannot_restore_a_cancelled_mode(self):
+        address = "https://typing.example.com"
+        self.connections.set_public_url(address)
+        with patch("typing_connections.check_public_url", side_effect=lambda *_: self.connections.choose(LAN)):
+            self.connections.configure(0, HTTPS, address, None, None)
+        self.assertEqual(self.connections.view()[:3], (LAN, self.connections.local, ""))
+        self.assertIsNone(self.server.external_origin)
+
+    def test_quick_tunnel_publishes_when_it_connects(self):
+        address = "https://example.trycloudflare.com"
+        output = f"Quick URL: {address}\nRegistered tunnel connection\n"
+        child = Mock(stdout=StringIO(output))
+        with patch("typing_connections.shutil.which", return_value="cloudflared.exe"), \
+                patch("typing_connections.subprocess.Popen", return_value=child), \
+                patch.object(self.connections, "publish", wraps=self.connections.publish) as publish:
+            self.connections.tunnel(0)
+        publish.assert_called_once_with(0, HTTPS, address)
 
     def test_usb_creates_one_reverse_forward_and_only_removes_that_one(self):
         with patch("typing_connections.shutil.which", return_value="adb.exe"), \
@@ -37,11 +85,28 @@ class ConnectionTests(TestCase):
             self.connections.close()
             self.assertEqual(cleanup.call_args.args[0], ["adb.exe", "-s", "usb123", "reverse", "--remove", "tcp:52701"])
 
-    def test_public_rate_limit_returns_to_direct_mode_with_clear_status(self):
+    def test_public_rate_limit_returns_to_lan_mode_with_clear_status(self):
         child = Mock(stdout=StringIO("quick tunnel provisioning failed with status 429\n"))
         with patch("typing_connections.shutil.which", return_value="cloudflared.exe"), \
                 patch("typing_connections.subprocess.Popen", return_value=child):
             self.connections.tunnel(0)
         mode, url, pending, error = self.connections.view()
-        self.assertEqual((mode, url, pending), ("直连", self.connections.local, ""))
+        self.assertEqual((mode, url, pending), (LAN, self.connections.local, ""))
         self.assertIn("429", error)
+
+    def test_settings_reload_fixed_address_and_allow_switching_to_temporary(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            settings = HttpsSettings(path)
+            self.assertIsNone(settings.address)
+            settings.save("https://Typing.Example.com:443/")
+            self.assertEqual(HttpsSettings(path).address, "https://typing.example.com")
+            override = HttpsSettings(path, override="https://other.example.com")
+            self.assertTrue(override.locked)
+            self.assertEqual(override.address, "https://other.example.com")
+            settings.save(None)
+            self.assertIsNone(HttpsSettings(path).address)
+            path.write_text('[]', encoding="utf-8")
+            unreadable = HttpsSettings(path)
+            self.assertIsNone(unreadable.address)
+            self.assertIn("无法读取", unreadable.warning)

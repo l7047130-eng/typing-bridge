@@ -9,6 +9,7 @@ import threading
 from typing_http import TypingServer
 from typing_hub import Hub
 from typing_connections import Connections, https_origin
+from typing_settings import HttpsSettings
 
 
 def lan_address():
@@ -41,9 +42,9 @@ def main():
         parser.exit(1, "接收端当前支持 Windows。\n")
     if not 0 <= args.port <= 65535:
         parser.error("--port 需要是 0 到 65535。")
-    if args.public_url:
+    if args.public_url is not None:
         try:
-            https_origin(args.public_url)
+            args.public_url = https_origin(args.public_url)
         except ValueError as error:
             parser.error(str(error))
 
@@ -63,7 +64,9 @@ def main():
         return 1
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
-    connections = Connections(f"http://{args.address or lan_address()}:{server.server_port}", server, args.public_url)
+    https_settings = HttpsSettings(override=args.public_url)
+    connections = Connections(f"http://{args.address or lan_address()}:{server.server_port}", server,
+                              https_settings.address)
 
     def close_server():
         hub.enable_pointer(False)
@@ -72,7 +75,7 @@ def main():
         server.server_close()
 
     try:
-        ReceiverWindow(root, hub, connections, close_server)
+        ReceiverWindow(root, hub, connections, close_server, https_settings)
         root.deiconify()
         root.mainloop()
     finally:

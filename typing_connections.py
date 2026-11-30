@@ -1,7 +1,11 @@
 """Choose a local, USB, or HTTPS address for the pairing QR."""
 
+from http.client import HTTPException, HTTPSConnection
+import json
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import threading
 from pathlib import Path
@@ -10,25 +14,66 @@ from urllib.parse import urlsplit
 
 QUICK_URL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com\b")
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+LAN = "局域网连接"
+USB = "Android USB"
+HTTPS = "跨网络 HTTPS"
 
 
 def https_origin(value):
-    parsed = urlsplit(value.strip())
+    problem = "请输入完整的 HTTPS 域名地址，地址不要带路径。"
+    if not isinstance(value, str) or re.search(r"[\s\\\x00-\x1f\x7f]", value.strip()):
+        raise ValueError(problem)
+    try:
+        parsed = urlsplit(value.strip())
+    except ValueError as error:
+        raise ValueError(problem) from error
     try:
         port = parsed.port
     except ValueError as error:
         raise ValueError("HTTPS 端口无效。") from error
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
-        raise ValueError("请输入完整的 HTTPS 域名地址，地址不要带路径。")
+            or parsed.path not in ("", "/") or "?" in value or "#" in value):
+        raise ValueError(problem)
+    if port == 0:
+        raise ValueError("HTTPS 端口无效。")
     host = parsed.hostname
     if ":" in host:
         host = f"[{host}]"
+    else:
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError as error:
+            raise ValueError(problem) from error
+        if not re.fullmatch(r"[a-z0-9.-]+", host):
+            raise ValueError(problem)
     return f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
 
 
 class ConnectionSetupError(Exception):
     pass
+
+
+def check_public_url(address, instance_id):
+    parsed = urlsplit(https_origin(address))
+    connection = HTTPSConnection(parsed.hostname, parsed.port, timeout=5)
+    try:
+        connection.request("GET", "/api/status")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ConnectionSetupError(f"固定域名返回 HTTP {response.status}。请检查隧道和接收端的端口。")
+        status = json.loads(response.read(512))
+    except socket.gaierror as error:
+        raise ConnectionSetupError("无法解析固定域名，请检查 DNS 记录。") from error
+    except ssl.SSLCertVerificationError as error:
+        raise ConnectionSetupError("固定域名的 HTTPS 证书验证失败。") from error
+    except (OSError, HTTPException) as error:
+        raise ConnectionSetupError("无法连接固定域名，请检查网络、隧道和接收端。") from error
+    except (ValueError, RecursionError) as error:
+        raise ConnectionSetupError("固定域名没有转发到当前的接收端。") from error
+    finally:
+        connection.close()
+    if not isinstance(status, dict) or status.get("receiver") != instance_id:
+        raise ConnectionSetupError("固定域名没有转发到当前的接收端。")
 
 
 class Connections:
@@ -38,7 +83,7 @@ class Connections:
         self.custom = https_origin(public_url) if public_url else None
         self.lock = threading.RLock()
         self.address = local_address
-        self.mode = "直连"
+        self.mode = LAN
         self.error = ""
         self.started = ""
         self.job = 0
@@ -53,23 +98,31 @@ class Connections:
         with self.lock:
             self.job += 1
             job = self.job
-            self.started = mode if mode != "直连" else ""
+            self.started = mode if mode != LAN else ""
             self.error = ""
             old_process, old_reverse = self.process, self.reverse
             self.process, self.reverse = None, None
-            self.address, self.mode = self.local, "直连"
+            self.address, self.mode = self.local, LAN
             self.server.set_external_origin(None)
             self.server.hub.rotate_invite()
-        threading.Thread(target=self.configure, args=(job, mode, old_process, old_reverse), daemon=True).start()
+            address = self.custom
+        threading.Thread(target=self.configure, args=(job, mode, address, old_process, old_reverse), daemon=True).start()
 
-    def configure(self, job, mode, process, reverse):
+    def set_public_url(self, address):
+        with self.lock:
+            self.custom = address
+            if self.mode == HTTPS or self.started == HTTPS:
+                self.choose(HTTPS)
+
+    def configure(self, job, mode, address, process, reverse):
         self.cleanup(process, reverse)
         try:
-            if mode == "Android USB":
+            if mode == USB:
                 self.usb(job)
-            elif mode == "跨网络 HTTPS":
-                if self.custom:
-                    self.publish(job, mode, self.custom)
+            elif mode == HTTPS:
+                if address:
+                    check_public_url(address, self.server.instance_id)
+                    self.publish(job, mode, address)
                 else:
                     self.tunnel(job)
         except (ConnectionSetupError, OSError) as error:
@@ -104,7 +157,7 @@ class Connections:
         with self.lock:
             if job == self.job:
                 self.reverse = reverse
-                self.publish(job, "Android USB", f"http://127.0.0.1:{port}")
+                self.publish(job, USB, f"http://127.0.0.1:{port}")
                 return
         self.cleanup(None, reverse)
 
@@ -114,7 +167,7 @@ class Connections:
                 return
             self.process = None
             self.server.set_external_origin(None)
-            self.address, self.mode = self.local, "直连"
+            self.address, self.mode = self.local, LAN
             self.started = ""
             self.error = reason
             self.server.hub.rotate_invite()
@@ -125,7 +178,7 @@ class Connections:
         if not executable and portable.is_file():
             executable = str(portable)
         if not executable:
-            raise ConnectionSetupError("找不到 cloudflared。可安装后重试，或启动时指定 --public-url。")
+            raise ConnectionSetupError("找不到 cloudflared。可安装后重试，或配置固定域名。")
         process = subprocess.Popen([
             executable, "tunnel", "--protocol", "http2",
             "--url", f"http://127.0.0.1:{self.server.server_port}",
@@ -148,7 +201,7 @@ class Connections:
         timer.start()
         address = None
         connected = False
-        reason = "HTTPS 通道已停止。可重试、使用直连，或指定自己的 HTTPS 代理。"
+        reason = "临时 HTTPS 通道已停止。可重试、使用局域网连接或配置固定域名。"
         try:
             with process.stdout:
                 for line in process.stdout:
@@ -158,9 +211,9 @@ class Connections:
                     if "Registered tunnel connection" in line:
                         connected = True
                     if "provisioning failed with status 429" in line:
-                        reason = "Cloudflare 临时通道限流（429）。可稍后重试，或使用自有 HTTPS 代理。"
+                        reason = "Cloudflare 临时通道限流（429）。可稍后重试，或配置固定域名。"
                     if address and connected:
-                        self.publish(job, "跨网络 HTTPS", address)
+                        self.publish(job, HTTPS, address)
             process.wait(timeout=4)
         except subprocess.TimeoutExpired:
             process.kill()

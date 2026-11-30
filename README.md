@@ -2,6 +2,11 @@
 
 手机或平板用自己习惯的输入法打字，Windows 通过系统输入法把内容写到当前光标。移动网页也可以当电脑触控板。
 
+## 开源来源
+
+- **复用的代码**：浏览器加密库 `web/sodium.js` 来自 [PhoneMic `d0161bd`](https://github.com/franj/PhoneMic/commit/d0161bd488cc6bee797efd8344c8a2c42b5f4986)。Apache 2.0 及库内依赖的许可随项目放在 [`licenses/`](licenses/)。
+- **功能和交互参考**：手机成字、配对与触控板参考了 [LAN Wireless Keyboard `5841bbf`](https://github.com/ShingenF/lan-wireless-keyboard/commit/5841bbf8e6539a427d83936776288c39f96cca11)、[Remoboard `8d3b48c`](https://github.com/everettjf/remoboard/commit/8d3b48c463081c3e21af9abdaf1cee548b6af548) 和 [TwinDesk `2318e5a`](https://github.com/InukaAsith/TwinDesk/commit/2318e5a2db060941225efe822755aba35b365eb1)。跨设备打字实现了 Windows TSF 光标写入、移动网页、Android 客户端和多种连接方式。
+
 ## 安装包
 
 在 [GitHub Releases](https://github.com/l7047130-eng/typing-bridge/releases) 下载 Windows 安装程序和 Android APK。从源码构建的安装包会保存在 `dist/`。
@@ -21,11 +26,23 @@
 
 | 方式 | 什么时候用 | 怎么连 |
 | --- | --- | --- |
-| **直连** | 同一 Wi-Fi、电脑连手机热点，或两个设备已在同一虚拟组网 | 选「直连」扫码。若电脑有多块网卡，可以用 `python app.py --address 192.168.1.20` 指定可达的 IPv4。 |
+| **局域网连接** | 两台设备能在同一 Wi-Fi、手机热点或虚拟组网内互相访问 | 选「局域网连接」扫码。若电脑有多块网卡，可以用 `python app.py --address 192.168.1.20` 指定可达的 IPv4。 |
 | **Android USB** | 两端没有共享网络，需要用线连接 | 用数据线连接一台已开启 USB 调试且已授权的 Android 设备，选「Android USB」，随后扫新二维码。Windows 安装包含 `adb`，从源码运行时也可使用 PATH 里的工具。 |
-| **跨网络 HTTPS** | 手机用流量，或设备在不同地点 | 选「跨网络 HTTPS」启动临时通道。接收端从 PATH 或项目内 `.tools/cloudflared.exe` 找工具。也可把自己的 HTTPS 代理指向本地服务，再以 `python app.py --public-url https://typing.example.com` 启动并选择 HTTPS。 |
+| **跨网络 HTTPS** | 手机用流量，或设备在不同地点 | 选「跨网络 HTTPS」扫码。在「HTTPS 设置」中可选择临时地址或固定域名。 |
 
-自行组网时用电脑在组网内的地址，移动端需能访问该地址。Cloudflare 临时 HTTPS 通道有独立地址，关闭模式或退出接收端时停止本程序创建的通道。每次扫码配对的二维码都只供一台设备使用，会在成功后换新。内容使用每台设备独立的加密会话，由电脑接收端解密或转发。配对和收件箱只存在内存中。切换连接方式时，新的浏览器地址需要重新扫码。[Cloudflare 官方下载](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)
+### 跨网络 HTTPS 设置
+
+**临时地址**是默认选项。Cloudflare 为每次启动分配一个地址，无需自有域名。切换连接方式或退出接收端时，本程序创建的临时通道会停止。Windows 安装包附带 `cloudflared`，源码运行也可使用 PATH 或项目内 `.tools/cloudflared.exe`。[Cloudflare 临时通道](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+
+**固定域名**以 `typing.example.com` 为例。电脑使用默认端口 `8765`，并保持接收端和 Cloudflare Tunnel 在线。连接由电脑发起，HTTP/2 使用出站 TCP `7844`，无需公网 IP 或路由器端口转发。[Cloudflare 防火墙要求](https://developers.cloudflare.com/tunnel/configuration/#firewall-rules)
+
+1. 在 Cloudflare 管理的域名下创建一个 Tunnel 和独立子域名。添加 Published application 路由，将 `typing.example.com` 指向 `http://127.0.0.1:8765`。如果接收端改过端口，这里填同一个端口。[Cloudflare Tunnel 接入指南](https://developers.cloudflare.com/tunnel/get-started/)
+2. 在运行接收端的同一台 Windows 电脑上按 Cloudflare 提供的命令启动 `cloudflared`，待面板显示 Tunnel 在线。隧道凭据由本机的 Cloudflare 连接器管理。
+3. 在「HTTPS 设置」选择「固定域名」，填入 `https://typing.example.com`，点「测试连接」并保存。回到主界面选择「跨网络 HTTPS」，接收端确认 HTTPS 地址指向当前实例后会显示二维码。
+
+固定地址按 Windows 用户保存在 `%LOCALAPPDATA%\TypingBridge\settings.json`。启动参数 `--public-url https://typing.example.com` 优先于保存的设置，也适用于指向同一接收端的现有 HTTPS 反向代理。固定域名测试失败时，可在「HTTPS 设置」里切回「临时地址」。
+
+每张配对二维码供一台设备使用，成功后会换新。内容使用每台设备独立的加密会话，由电脑接收端解密或转发。配对和收件箱只存在内存中。切换连接方式时，用新的浏览器地址重新扫码。
 
 蓝牙原生键鼠是另一条可行路线。Android 提供蓝牙 HID 外设 API，但需要原生 Android 客户端和有对应角色支持的设备。这版优先提供在 Android、iPhone 和 iPad 浏览器中都能使用的触控模式。[Android HID 文档](https://developer.android.com/reference/android/bluetooth/BluetoothHidDevice.html)
 
@@ -52,4 +69,4 @@ python packaging/build_android.py
 
 输入法编译需要 Visual Studio 的 C++ 桌面开发工作负载。Windows 打包使用 PyInstaller 和 NSIS 3.11。Android 打包使用 JDK、Android SDK Platform 35、Build Tools 35.0.0 和 ZXing Core 3.5.3。SDK 命令行工具和 NSIS 位于 `.tools/packaging`。Android 构建在 `.tools/signing` 保留本地签名材料，重打同一 APK 时应保留该目录以支持覆盖安装。浏览器测试需要 Playwright 和 Chrome。
 
-从源码启动 Windows 接收端仍可用「启动跨设备打字.cmd」。纯 x86 的 Windows 可从源码运行并单独使用管理员输入法注册脚本。项目内置的浏览器加密库来自 [PhoneMic](https://github.com/franj/PhoneMic) 的 `d0161bd` 提交，许可在 `licenses`。成字事件、触控板协议和配对流程参考了 LAN Wireless Keyboard、Remoboard 和 TwinDesk。
+从源码启动 Windows 接收端可用「启动跨设备打字.cmd」。纯 x86 的 Windows 可从源码运行并单独使用管理员输入法注册脚本。

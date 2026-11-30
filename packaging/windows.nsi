@@ -6,7 +6,7 @@ ManifestDPIAware true
 !include "WinVer.nsh"
 
 !define APP_NAME "跨设备打字"
-!define APP_VERSION "1.0.1"
+!define APP_VERSION "1.1.0"
 !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TypingBridge"
 !define SYSTEM_DIR "$PROGRAMFILES64\TypingBridge"
 !define IME_DIR "${SYSTEM_DIR}\IME-1"

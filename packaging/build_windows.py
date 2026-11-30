@@ -39,16 +39,11 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     OUTPUT.mkdir(exist_ok=True)
 
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
-    graphic = Image.new("RGB", (64, 64), "#2159d3")
-    draw = ImageDraw.Draw(graphic)
-    draw.rounded_rectangle((10, 17, 54, 48), radius=7, outline="white", width=3)
-    for position in (17, 25, 33, 41):
-        draw.line((position, 26, position + 4, 26), fill="white", width=3)
-    draw.line((22, 37, 43, 37), fill="white", width=3)
     icon = WORK / "TypingBridge.ico"
-    graphic.save(icon)
+    with Image.open(ROOT / "web" / "icon.png") as artwork:
+        artwork.save(icon, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
 
     arguments = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
