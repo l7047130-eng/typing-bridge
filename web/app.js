@@ -36,6 +36,13 @@ let inDoubt = false;
 let claim = "";
 let extraDeletes = 0;
 let resetVersion = 0;
+let field = null;
+let fieldRevision = null;
+let sharing = false;
+let catalog = null;
+let editRevision = 0;
+let nextRead = 0;
+let ignoreComposition = false;
 if (floating || pageOptions.get("client") === "android") live.checked = true;
 
 const touchpad = window.createTouchpad({
@@ -46,6 +53,7 @@ const touchpad = window.createTouchpad({
 });
 
 const messages = {
+  field_changed: "电脑输入框或光标已变化，本次修改未写入。正在重新读取。",
   target_changed: "电脑光标已切换，草稿还在。确认当前输入位置后再发送。",
   no_device: "这个设备已移除，请重新选择。",
   ime_inactive: "请在电脑上点一下要输入文字的位置。",
@@ -143,6 +151,11 @@ function forgetDevice() {
 function acceptTarget(next) {
   if (!next) return;
   if (next.generation < target.generation) return;
+  if (next.generation !== target.generation) clearModifiers();
+  if (next.generation !== target.generation && live.checked && recipient.value === cursor) {
+    if (composing) ignoreComposition = true;
+    if (field) discardLive();
+  }
   let resumeDraft = false;
   if (next.generation !== target.generation) {
     clearTimeout(editTimer);
@@ -185,9 +198,14 @@ function renderComposer() {
   $("target-panel").hidden = !insert;
   $("target-title").textContent = present ? target.label : messages.ime_inactive;
   $("mode-label").hidden = !insert;
-  live.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
-  recipient.disabled = busy || Boolean(pending) || Boolean(committed) || inDoubt;
-  $("reset").disabled = busy || Boolean(pending) || !hasText;
+  const locked = busy || Boolean(pending) || (!field && Boolean(committed)) || inDoubt;
+  live.disabled = recipient.disabled = locked;
+  $("mirror-status").hidden = !editing || floating;
+  $("mirror-status").textContent = !sharing ? "仅发送输入 · 可在电脑端允许此设备读取输入框"
+    : field ? "已同步电脑原文和光标" : "当前未读取到原文 · 仅发送输入";
+  $("key-target").textContent = present ? target.label : messages.ime_inactive;
+  $("reset").textContent = field ? "退出回读" : "清空";
+  $("reset").disabled = busy || Boolean(pending) || (!hasText && !field && !inDoubt);
   $("clear-inbox").disabled = busy || Boolean(pending) || !online;
   write.hidden = !insert || editing;
   write.disabled = busy || !online || Boolean(pending) || composing || inDoubt || !present || !hasText;
@@ -248,11 +266,35 @@ async function copyText(text) {
   return copied;
 }
 
+function wantsField() {
+  return !floating && live.checked && (!recipient.value || recipient.value === cursor)
+    && !$("keyboard-panel").hidden && !document.hidden;
+}
+
+function acceptField(next) {
+  if (!next) {
+    if (field) discardLive();
+    return;
+  }
+  if (!field && (draft.value || committed || extraDeletes)) return;
+  if (field && field.id === next.id && field.text === next.text &&
+      field.start === next.start && field.end === next.end) return;
+  clearTimeout(editTimer);
+  field = next;
+  committed = draft.value = next.text;
+  committedCaret = caretIndex(graphemes(committed), next.end);
+  draft.setSelectionRange(next.start, next.end);
+}
+
 async function sync() {
   if (!credentials || syncing) return;
   syncing = true;
   try {
-    const result = await exchange("/api/session", credentials, { op: "sync", request: id(), inbox_id: inboxId });
+    const revision = editRevision;
+    const mirror = wantsField() && !pending && !busy && !composing && !inDoubt && Date.now() >= nextRead;
+    const result = await exchange("/api/session", credentials, {
+      op: "sync", request: id(), inbox_id: inboxId, mirror, revision: fieldRevision, catalog: !catalog && !floating,
+    });
     if (!result.ok) {
       if (result.error === "unauthorized") forgetDevice();
       else throw new Error("sync failed");
@@ -263,6 +305,16 @@ async function sync() {
     sequence = Math.max(sequence, result.seq);
     setDevices(result.devices);
     acceptTarget(result.target);
+    if (!catalog && result.shortcuts) setupKeys(result.shortcuts);
+    sharing = Boolean(result.sharing);
+    if (!sharing && field) discardLive();
+    if (mirror && wantsField() && revision === editRevision && result.target.generation === target.generation
+        && !pending && !busy && !composing && !inDoubt && draft.value === committed) {
+      if (!result.revision || result.revision !== fieldRevision) {
+        acceptField(result.field);
+        fieldRevision = field ? result.revision : null;
+      }
+    }
     touchpad.settings(result.pointer, result.pointer_seq);
     if (result.inbox !== null) {
       inbox = result.inbox;
@@ -313,6 +365,7 @@ function scheduleEdit() {
 }
 
 function changed() {
+  editRevision++;
   if (!floating && !composing && !draft.value && !committed && !extraDeletes) {
     resetDraft();
     return;
@@ -327,6 +380,9 @@ function changed() {
 }
 
 function discardLive() {
+  field = null;
+  fieldRevision = null;
+  editRevision++;
   clearTimeout(editTimer);
   draft.value = "";
   committed = "";
@@ -364,6 +420,8 @@ function liveDelta(full) {
   const next = graphemes(full);
   const offset = draft.selectionDirection === "backward" ? draft.selectionStart : draft.selectionEnd;
   const caret = floating ? next.length : caretIndex(next, offset);
+  const selected = field && field.start !== field.end;
+  const collapse = Boolean(selected && (full !== committed || draft.selectionStart === draft.selectionEnd));
   let prefix = 0;
   while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++;
   let oldEnd = old.length;
@@ -374,10 +432,11 @@ function liveDelta(full) {
   }
   const changedText = oldEnd > prefix || nextEnd > prefix || extraDeletes > 0;
   return {
+    ...(field ? { base: field, collapse } : {}),
     delete: oldEnd - prefix + extraDeletes,
     text: next.slice(prefix, nextEnd).join(""),
     move_before: changedText ? oldEnd - committedCaret : 0,
-    move_after: caret - (changedText ? nextEnd : committedCaret),
+    move_after: selected && !collapse ? 0 : caret - (changedText ? nextEnd : committedCaret),
     caret,
   };
 }
@@ -395,12 +454,13 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
     const editing = insert && live.checked;
     const deletes = editing ? extraDeletes : 0;
     const { caret, ...delta } = editing ? liveDelta(full) : { text: full };
-    if ((!delta.text && !delta.delete && !delta.move_before && !delta.move_after && !enter && !arrow)
+    if ((!delta.text && !delta.delete && !delta.move_before && !delta.move_after && !delta.collapse && !enter && !arrow)
         || (!insert && !delta.text.trim())) return;
     if (insert && target.status !== "ready") return;
     const payload = insert ? mutate(editing || enter ? "edit" : "insert", { ...delta, enter, arrow, generation: target.generation })
       : mutate("relay", { text: delta.text, to: recipient.value });
-    pending = { payload, full, automatic, insert, editing, deletes, caret, enter, arrow, version: resetVersion };
+    editRevision++;
+    pending = { payload, offset: draft.selectionEnd, full, automatic, insert, editing, deletes, caret, enter, arrow, version: resetVersion };
   }
   const transaction = pending;
   busy = true;
@@ -417,6 +477,11 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
         if (transaction.version === resetVersion) {
           committed = transaction.full;
           committedCaret = transaction.caret;
+          if (field) {
+            fieldRevision = null;
+            field = { id: field.id, text: committed, start: transaction.offset, end: transaction.offset };
+            nextRead = Date.now() + 75;
+          }
           extraDeletes = Math.max(0, extraDeletes - transaction.deletes);
           if ((transaction.enter || transaction.arrow) && draft.value === committed && !extraDeletes) discardLive();
         }
@@ -426,6 +491,7 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
       }
     } else {
       if (result.error === "unauthorized") forgetDevice();
+      if (result.error === "field_changed" && field) discardLive();
       inDoubt = result.error === "ime_unknown" || result.error === "stale";
       feedback(messages[result.error] || "发送失败，草稿保留。", true);
     }
@@ -446,6 +512,11 @@ draft.addEventListener("compositionstart", () => {
 });
 draft.addEventListener("compositionend", () => {
   composing = false;
+  if (ignoreComposition) {
+    ignoreComposition = false;
+    discardLive();
+    return;
+  }
   changed();
 });
 draft.addEventListener("input", (event) => {
@@ -454,6 +525,7 @@ draft.addEventListener("input", (event) => {
 });
 function caretChanged() {
   if (!floating && live.checked && document.activeElement === draft && draft.selectionStart === draft.selectionEnd) {
+    if (field && draft.selectionEnd !== field.end) editRevision++;
     scheduleEdit();
   }
 }
@@ -461,6 +533,7 @@ draft.addEventListener("selectionchange", caretChanged);
 draft.addEventListener("click", caretChanged);
 draft.addEventListener("keyup", caretChanged);
 recipient.addEventListener("change", () => {
+  if (field) discardLive();
   if (recipient.value !== cursor && target.status === "ready") {
     exchange("/api/session", credentials, mutate("preview", { text: "", generation: target.generation })).catch(() => {});
   }
@@ -469,10 +542,15 @@ recipient.addEventListener("change", () => {
   scheduleEdit();
 });
 live.addEventListener("change", () => {
+  if (field) discardLive();
+  if (live.checked) sync();
   renderComposer();
   scheduleEdit();
 });
-$("reset").addEventListener("click", () => resetDraft());
+$("reset").addEventListener("click", () => {
+  if (field) live.checked = false;
+  resetDraft();
+});
 write.addEventListener("click", () => queueSend());
 send.addEventListener("click", () => queueSend(false, recipient.value === cursor));
 
@@ -512,6 +590,124 @@ window.typingBridgeLive = {
   },
 };
 
+function setupKeys(groups) {
+  catalog = groups;
+  $("key-group").replaceChildren(...Object.keys(groups).map(name => new Option(name, name)));
+  renderKeys();
+}
+
+const modifierButtons = Array.from($("key-modifiers").querySelectorAll("button"));
+function clearModifiers() {
+  confirmation = null;
+  for (const button of modifierButtons) button.setAttribute("aria-pressed", "false");
+}
+for (const button of modifierButtons) {
+  button.addEventListener("click", () => {
+    confirmation = null;
+    button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+    $("key-feedback").textContent = "";
+  });
+}
+
+function renderKeys() {
+  if (!catalog) return;
+  const query = $("key-search").value.trim().toLowerCase().replaceAll(" ", "");
+  clearModifiers();
+  $("key-combo").hidden = $("key-group").value !== "实体键" || Boolean(query);
+  const keys = query ? Object.assign({}, ...Object.values(catalog)) : catalog[$("key-group").value];
+  const buttons = [];
+  for (const [name, label] of Object.entries(keys)) {
+    if (!(label + name).toLowerCase().includes(query)) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    const chord = document.createElement("small");
+    chord.textContent = name;
+    button.append(chord);
+    button.addEventListener("click", () => pressShortcut(name, label));
+    buttons.push(button);
+  }
+  $("key-grid").replaceChildren(...buttons);
+  $("key-grid").scrollTop = 0;
+  $("key-feedback").textContent = buttons.length ? "" : "没有匹配的快捷键";
+}
+
+let confirmation = null;
+async function pressShortcut(name, label) {
+  const status = $("key-feedback");
+  if (!online || target.status !== "ready" || pending || busy || composing || inDoubt) {
+    status.textContent = !online ? "等待连接" : target.status !== "ready" ? messages.ime_inactive : "请先完成当前输入";
+    return;
+  }
+  if (live.checked && recipient.value === cursor && (draft.value !== committed || extraDeletes)) {
+    status.textContent = "正在同步文字，请稍后再按";
+    scheduleEdit();
+    return;
+  }
+  const modifiers = modifierButtons.filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.textContent);
+  if (modifiers.length) {
+    if (modifierButtons.some(b => b.textContent === name)) {
+      status.textContent = "请选择普通键，或取消上方已选的修饰键";
+      return;
+    }
+    name = [...modifiers, name].join("+");
+    label = name;
+    if (modifiers.includes("Ctrl") && modifiers.includes("Alt") && name.endsWith("+Delete")) {
+      status.textContent = "Windows 不支持模拟 Ctrl+Alt+Delete";
+      clearModifiers();
+      return;
+    }
+  }
+  const prior = confirmation;
+  confirmation = null;
+  if (["Alt+F4", "Ctrl+W", "Win+Ctrl+F4", "Shift+Delete", "Win+L"].includes(name)
+      && !(prior?.name === name && prior.generation === target.generation && prior.until > Date.now())) {
+    confirmation = { name, generation: target.generation, until: Date.now() + 3000 };
+    status.textContent = `3 秒内再按一次，确认${label} · ${target.label}`;
+    setTimeout(() => {
+      if (confirmation && Date.now() >= confirmation.until) status.textContent = "";
+    }, 3050);
+    return;
+  }
+  clearModifiers();
+  busy = true;
+  draft.readOnly = true;
+  editRevision++;
+  clearTimeout(editTimer);
+  renderComposer();
+  try {
+    const result = await exchange("/api/session", credentials, mutate("shortcut", { name, generation: target.generation }));
+    acceptTarget(result.target);
+    if (result.ok) {
+      if (live.checked && recipient.value === cursor) discardLive();
+      status.textContent = "已发送 " + name;
+    } else {
+      if (result.error === "unauthorized") forgetDevice();
+      status.textContent = messages[result.error] || "快捷键发送失败";
+    }
+  } catch {
+    status.textContent = "未确认执行结果，请核对电脑";
+  } finally {
+    busy = false;
+    draft.readOnly = false;
+    renderComposer();
+    setTimeout(sync, 65);
+  }
+}
+
+$("keys-mode").addEventListener("click", () => {
+  const panel = $("keys-panel");
+  clearModifiers();
+  panel.hidden = !panel.hidden;
+  $("keys-mode").setAttribute("aria-expanded", String(!panel.hidden));
+  if (!catalog) $("key-feedback").textContent = "等待接收端提供快捷键，请确认已更新电脑端";
+});
+$("key-search").addEventListener("input", renderKeys);
+$("key-group").addEventListener("change", () => {
+  $("key-search").value = "";
+  renderKeys();
+});
+
 function showMode(mouse) {
   $("keyboard-mode").setAttribute("aria-pressed", String(!mouse));
   $("mouse-mode").setAttribute("aria-pressed", String(mouse));
@@ -519,6 +715,7 @@ function showMode(mouse) {
   $("mouse-panel").hidden = !mouse;
   touchpad.visible(mouse);
   if (mouse) {
+    if (field && !busy && !pending && draft.value === committed) discardLive();
     clearTimeout(editTimer);
     draft.blur();
   }
@@ -595,9 +792,15 @@ async function start() {
   }
   async function poll() {
     await sync();
-    setTimeout(poll, floating ? 550 : 1100);
+    const active = online && (floating || !document.hidden);
+    setTimeout(poll, active ? (floating || wantsField() || !$("keys-panel").hidden ? 120 : 320) : 1200);
   }
-  setTimeout(poll, floating ? 550 : 1100);
+  setTimeout(poll, 120);
+  document.addEventListener("visibilitychange", () => {
+    clearModifiers();
+    if (!document.hidden) sync();
+    else if (field && !pending && !busy && draft.value === committed) discardLive();
+  });
 }
 
 start().catch(() => showPairing("加密组件加载失败，请在系统浏览器里重新打开。", false));

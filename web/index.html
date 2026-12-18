@@ -34,7 +34,26 @@
       <nav class="modes" aria-label="使用模式">
         <button id="keyboard-mode" type="button" aria-pressed="true" aria-controls="keyboard-panel">打字</button>
         <button id="mouse-mode" type="button" aria-pressed="false" aria-controls="mouse-panel">触控板</button>
+        <button id="keys-mode" type="button" aria-expanded="false" aria-controls="keys-panel">快捷键</button>
       </nav>
+      <section class="card" id="keys-panel" hidden>
+        <p class="subtle" id="key-target"></p>
+        <div class="key-filter">
+          <select aria-label="快捷键分类" id="key-group"></select>
+          <input id="key-search" type="search" placeholder="搜索名称或按键" aria-label="搜索快捷键">
+        </div>
+        <div id="key-combo" hidden>
+          <p class="subtle">下方按键可单击。组合时先选修饰键，发送一次后自动取消。</p>
+          <div id="key-modifiers" role="group" aria-label="组合下一键">
+            <button type="button" aria-pressed="false">Win</button>
+            <button type="button" aria-pressed="false">Ctrl</button>
+            <button type="button" aria-pressed="false">Alt</button>
+            <button type="button" aria-pressed="false">Shift</button>
+          </div>
+        </div>
+        <div id="key-grid"></div>
+        <p class="subtle" id="key-feedback" role="status"></p>
+      </section>
       <section id="keyboard-panel" class="card composer" aria-label="跨设备输入">
         <label for="recipient" class="field-title">发送到</label>
         <select id="recipient"></select>
@@ -46,6 +65,7 @@
           </div>
         </div>
 
+        <p class="subtle" id="mirror-status" hidden></p>
         <div class="draft-heading">
           <label for="draft" class="field-title">输入文字</label>
           <button id="send" class="primary" type="button">发送</button>

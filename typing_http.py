@@ -27,7 +27,7 @@ ROUTES = {
     "/sodium.js": ("sodium.js", "text/javascript; charset=utf-8"),
     "/icon.png": ("icon.png", "image/png"),
 }
-MAX_REQUEST = 42000
+MAX_REQUEST = 54000  # Edit plus the UTF-8 field state it was based on.
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{12,64}\Z")
 
 

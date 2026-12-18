@@ -97,6 +97,37 @@ class WindowsInputTests(unittest.TestCase):
                 windows.edit_text(target, 0, "\n")
         self.assertEqual(releases, [(13, 2), (16, 2)])
 
+    def test_shortcut_uses_extended_keys_and_reverse_release_order(self):
+        target = Target(1, 2, 3, "测试")
+        def capture(count, data, size):
+            self.assertEqual([(item.keyboard.key, item.keyboard.flags) for item in data],
+                             [(91, 1), (16, 0), (37, 1), (37, 3), (16, 2), (91, 3)])
+            return count
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture):
+            windows.shortcut(target, (91, 16, 37))
+
+    def test_individual_keys_and_modifier_combinations(self):
+        from typing_shortcuts import CATALOG, resolve_shortcut
+        self.assertEqual(len(CATALOG["实体键"]), 100)
+        for key in CATALOG["实体键"]:
+            self.assertEqual(len(resolve_shortcut(key)), 1)
+        self.assertEqual(resolve_shortcut("Ctrl+Shift+K"), (17, 16, 75))
+        for invalid in ("Shift+Shift+Z", "Alt+Ctrl+Delete", "Ctrl+Alt", "A+B", "Ctrl+Play", None):
+            self.assertIsNone(resolve_shortcut(invalid))
+        target = Target(1, 2, 3, "测试")
+        captured = []
+        def capture(count, data, size):
+            captured.extend((item.keyboard.key, item.keyboard.flags) for item in data)
+            return count
+        with patch.object(windows, "read_target", return_value=target), \
+                patch.object(windows, "key_state", return_value=0), \
+                patch.object(windows, "send_input", side_effect=capture):
+            for name in ("Shift", "Tab", "NumEnter"):
+                windows.shortcut(target, resolve_shortcut(name))
+        self.assertEqual(captured, [(16, 0), (16, 2), (9, 0), (9, 2), (13, 1), (13, 3)])
+
     def test_mouse_native_abi_scroll_and_releases(self):
         def capture(count, data, size):
             self.assertEqual(size, 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)

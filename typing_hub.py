@@ -4,9 +4,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from functools import wraps
 import base64
+import hashlib
 import secrets
 import threading
 import time
+
+from typing_shortcuts import CATALOG, resolve_shortcut
 
 
 DESKTOP = "desktop"
@@ -55,11 +58,15 @@ class Peer:
 
 
 class Hub:
-    def __init__(self, read_target, insert_text, desktop_name="这台电脑", mouse=None, edit_text=None):
+    def __init__(self, read_target, insert_text, desktop_name="这台电脑", mouse=None, edit_text=None,
+                 read_field=None, shortcut=None):
         self.lock = threading.RLock()
         self.read_target = read_target
         self.insert_text = insert_text
         self.edit_text = edit_text
+        self.read_field = read_field
+        self.shortcut = shortcut
+        self.shared_device = None
         self.desktop_name = desktop_name
         self.peers = {}
         self.desktop_inbox = deque(maxlen=24)
@@ -116,7 +123,13 @@ class Hub:
         return peer.key if peer is not None else None
 
     @synchronized
+    def share_field(self, device):
+        self.shared_device = device if device in self.peers else None
+
+    @synchronized
     def revoke(self, device):
+        if self.shared_device == device:
+            self.shared_device = None
         if self.drag_device == device:
             self.release_pointer()
         self.peers.pop(device, None)
@@ -158,7 +171,7 @@ class Hub:
             "preview": preview,
             "devices": self.devices(),
             "inbox": list(self.desktop_inbox),
-            "pointer": self.pointer_enabled,
+            "pointer": self.pointer_enabled, "shared_device": self.shared_device,
         }
 
     @synchronized
@@ -246,14 +259,14 @@ class Hub:
         if op == "clear":
             self.peers[device].inbox.clear()
             return
-        text = self.clean_text(body.get("text"))
+        text = "" if op == "shortcut" else self.clean_text(body.get("text"))
         if op == "relay":
             recipient = body.get("to")
             if not isinstance(recipient, str):
                 raise HubError("invalid")
             self.deliver(device, recipient, text)
             return
-        if op not in {"preview", "insert", "edit"}:
+        if op not in {"preview", "insert", "edit", "shortcut"}:
             raise HubError("invalid")
         self.refresh_target()
         expected = body.get("generation")
@@ -261,6 +274,17 @@ class Hub:
             raise HubError("ime_inactive")
         if type(expected) is not int or expected != self.generation:
             raise HubError("target_changed")
+        if op == "shortcut":
+            keys = resolve_shortcut(body.get("name"))
+            if not self.shortcut or not keys:
+                raise HubError("invalid")
+            self.preview = None
+            self.shortcut(self.target, keys)
+            return
+        if op == "edit" and "base" in body:
+            if (device != self.shared_device or not self.read_field or not isinstance(body["base"], dict)
+                    or self.read_field(self.target) != body["base"]):
+                raise HubError("field_changed")
         if op == "preview":
             if text:
                 self.preview = {
@@ -279,7 +303,9 @@ class Hub:
                 or any(type(steps) is not int or abs(steps) > MAX_TEXT for steps in (move_before, move_after))
                 or arrow not in (None, "up", "down", "left", "right") or (enter and arrow is not None)):
             raise HubError("invalid")
-        moving = move_before or move_after
+        base = body.get("base") if op == "edit" else None
+        collapse = base and base["start"] != base["end"] and body.get("collapse") is True
+        moving = move_before or move_after or collapse
         if not (text or delete or enter or arrow or moving):
             raise HubError("empty")
         # The platform rechecks the foreground immediately before sending one batch.
@@ -287,7 +313,9 @@ class Hub:
             if delete or enter or arrow or moving:
                 if self.edit_text is None:
                     raise HubError("invalid")
-                if moving:
+                if collapse:
+                    self.edit_text(self.target, delete, text, enter, arrow, move_before, move_after, True)
+                elif moving:
                     self.edit_text(self.target, delete, text, enter, arrow, move_before, move_after)
                 elif arrow is not None:
                     self.edit_text(self.target, delete, text, False, arrow)
@@ -304,8 +332,21 @@ class Hub:
             raise
         self.preview = None
 
-    @synchronized
     def operate(self, device, body):
+        # Slow accessibility providers must not block the mouse or desktop refresh.
+        field = None
+        generation = None
+        if body.get("op") == "sync" and body.get("mirror") is True and self.read_field:
+            with self.lock:
+                if device in self.peers and device == self.shared_device:
+                    self.refresh_target()
+                    target, generation = self.target, self.generation
+            if generation is not None and target:
+                field = self.read_field(target)
+        with self.lock:
+            return self._operate(device, body, generation, field)
+
+    def _operate(self, device, body, generation, field):
         peer = self.peers.get(device)
         if peer is None:
             raise HubError("unauthorized")
@@ -315,9 +356,16 @@ class Hub:
         self.refresh_target()
         if body.get("op") == "sync":
             inbox_id = peer.inbox[-1]["id"] if peer.inbox else ""
+            if device != self.shared_device or generation != self.generation:
+                field = None
+            revision = hashlib.sha256(repr(field).encode()).hexdigest() if field else None
             return {
                 "ok": True, "name": peer.name, "seq": peer.seq, "pointer": self.pointer_enabled,
                 "pointer_seq": peer.pointer_seq,
+                "shortcuts": CATALOG if self.shortcut and body.get("catalog") else None,
+                "sharing": device == self.shared_device,
+                "revision": revision,
+                "field": field if revision != body.get("revision") else None,
                 "target": self.target_state(), "inbox_id": inbox_id,
                 "inbox": list(peer.inbox) if inbox_id != body.get("inbox_id") else None,
                 "devices": [{"id": DESKTOP, "name": self.desktop_name, "online": True}]

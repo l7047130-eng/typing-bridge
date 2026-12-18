@@ -12,7 +12,7 @@ if exist ".venv\Scripts\python.exe" (
     exit /b 1
   )
 )
-"%TYPING_PYTHON%" -c "import nacl, PIL, pystray, qrcode" >nul 2>nul
+"%TYPING_PYTHON%" -c "import nacl, PIL, pystray, qrcode, comtypes" >nul 2>nul
 if errorlevel 1 (
   echo Install the app dependencies first:
   echo "%TYPING_PYTHON%" -m pip install -r requirements.txt

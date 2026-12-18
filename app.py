@@ -59,7 +59,8 @@ def main():
     import tkinter as tk
     from tkinter import messagebox
     from typing_desktop import ReceiverWindow
-    from typing_windows import dispatch_mouse, edit_text, insert_text, read_target
+    from typing_windows import dispatch_mouse, edit_text, insert_text, read_target, shortcut
+    from typing_fields import FieldReader
 
     root = tk.Tk()
     root.withdraw()
@@ -68,7 +69,8 @@ def main():
     started = time.time()
     root.after(6000, lambda: clear_update_cache(update_cache, before=started))
     root.after(30000, lambda: clear_update_cache(update_cache, before=started))
-    hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse, edit_text=edit_text)
+    hub = Hub(read_target, insert_text, socket.gethostname(), mouse=dispatch_mouse, edit_text=edit_text,
+              read_field=FieldReader(), shortcut=shortcut)
     hub.enable_pointer(https_settings.pointer_allowed)
     try:
         server = TypingServer(("0.0.0.0", args.port), hub)

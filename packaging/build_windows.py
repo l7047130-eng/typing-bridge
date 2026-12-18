@@ -39,6 +39,8 @@ def main():
     OUTPUT.mkdir(exist_ok=True)
 
     from PIL import Image
+    from comtypes.client import GetModule
+    GetModule("UIAutomationCore.dll")
 
     icon = WORK / "TypingBridge.ico"
     with Image.open(ROOT / "web" / "icon.png") as artwork:
@@ -46,6 +48,7 @@ def main():
 
     arguments = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
+        "--hidden-import", "comtypes.gen.UIAutomationClient",
         "--name", "TypingBridge", "--hidden-import", "pystray._win32", "--hidden-import", "_cffi_backend",
         "--add-data", f"{ROOT / 'web'}:web", "--add-data", f"{ROOT / 'licenses'}:licenses", "--icon", icon,
         "--distpath", WORK / "runtime", "--workpath", WORK / "pyinstaller",

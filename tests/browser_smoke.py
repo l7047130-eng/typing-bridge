@@ -29,8 +29,11 @@ def main():
     writes = []
     edits = []
     mouse = []
+    shortcuts = []
+    field = [None]
     hub = Hub(lambda: active[0], lambda saved, text: writes.append((saved, text)),
-              mouse=lambda *frame: mouse.append(frame), edit_text=lambda *edit: edits.append(edit))
+              mouse=lambda *frame: mouse.append(frame), read_field=lambda _: field[0],
+              shortcut=lambda *args: shortcuts.append(args), edit_text=lambda *edit: edits.append(edit))
     server = TypingServer(("127.0.0.1", 0), hub)
     address = f"http://typing.test:{server.server_port}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -184,6 +187,45 @@ def main():
             wait_for(lambda: edits[-1] == (second, 0, "", True))
             expect(editor).to_have_value("")
 
+            hub.share_field(device)
+            field[0] = {"id": "one", "text": "中🙂文", "start": 3, "end": 3}
+            expect(editor).to_have_value("中🙂文")
+            assert editor.evaluate("e => e.selectionStart") == 3
+            before = len(writes), len(edits)
+            field[0] = {"id": "two", "text": "同窗新框", "start": 2, "end": 2}
+            expect(editor).to_have_value("同窗新框")
+            active[0] = first
+            field[0] = {"id": "three", "text": "切换窗口", "start": 2, "end": 2}
+            expect(editor).to_have_value("切换窗口", timeout=950)
+            assert before == (len(writes), len(edits))
+            editor.press("X")
+            wait_for(lambda: writes[-1] == (first, "X") or writes[-1] == (first, "x"))
+            field[0] = {"id": "three", "text": "切X换窗口", "start": 2, "end": 2}
+            phone.locator("#keys-mode").click()
+            phone.locator("#key-grid button").filter(has_text="Ctrl+C").first.click()
+            wait_for(lambda: shortcuts == [(first, (17, 67))])
+            phone.locator("#key-search").fill("关闭窗口")
+            phone.locator("#key-grid button").click()
+            expect(phone.locator("#key-feedback")).to_contain_text("再按一次")
+            assert len(shortcuts) == 1
+            phone.locator("#key-group").select_option("实体键")
+            expect(phone.locator("#key-grid button")).to_have_count(100)
+            shift = phone.locator("#key-modifiers button").filter(has_text="Shift")
+            tab = phone.locator("#key-grid button").filter(has_text="Tab")
+            phone.locator("#key-grid button").filter(has_text="Shift").click()
+            expect(phone.locator("#key-feedback")).to_have_text("已发送 Shift")
+            shift.click()
+            tab.click()
+            expect(phone.locator("#key-feedback")).to_have_text("已发送 Shift+Tab")
+            expect(shift).to_have_attribute("aria-pressed", "false")
+            tab.click()
+            expect(phone.locator("#key-feedback")).to_have_text("已发送 Tab")
+            assert shortcuts[-3:] == [(first, (16,)), (first, (16, 9)), (first, (9,))]
+            phone.locator("#keys-mode").click()
+            hub.share_field(None)
+            expect(editor).to_have_value("")
+            active[0] = second
+            expect(phone.locator("#target-title")).to_contain_text("新窗口")
             phone.locator("#live").uncheck()
             editor.fill("手动发送")
             phone.get_by_role("button", name="发送").click()

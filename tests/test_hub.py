@@ -23,6 +23,50 @@ class TypingHubTests(unittest.TestCase):
     def send(self, peer, op, sequence, **fields):
         return self.hub.operate(peer, {"op": op, "request": token(), "seq": sequence, **fields})
 
+    def test_mirror_is_opt_in_per_device_and_rejects_stale_field(self):
+        phone, tablet = self.pair("手机"), self.pair("平板")
+        field = {"id": "a", "text": "中🙂", "start": 3, "end": 3}
+        self.hub.read_field = lambda _: field.copy()
+        request = {"op": "sync", "mirror": True}
+        self.assertIsNone(self.hub.operate(phone, request)["field"])
+        self.hub.share_field(phone)
+        self.assertIsNone(self.hub.operate(tablet, request)["field"])
+        result = self.hub.operate(phone, request)
+        self.assertEqual(result["field"], field)
+        unchanged = self.hub.operate(phone, dict(request, revision=result["revision"]))
+        self.assertIsNone(unchanged["field"])
+        self.assertEqual(unchanged["revision"], result["revision"])
+        field["id"] = "b"
+        stale = self.send(phone, "edit", 1, generation=1, base=result["field"], text="旧")
+        self.assertEqual(stale["error"], "field_changed")
+        self.assertFalse(self.writes)
+        self.assertTrue(self.send(phone, "edit", 2, generation=1, base=field, text="新")["ok"])
+        self.hub.revoke(phone)
+        self.assertIsNone(self.hub.shared_device)
+
+    def test_switch_while_reading_discards_snapshot(self):
+        phone = self.pair("手机")
+        self.hub.share_field(phone)
+        def switched(_):
+            self.active = self.second
+            return {"id": "a", "text": "旧内容", "start": 0, "end": 0}
+        self.hub.read_field = switched
+        result = self.hub.operate(phone, {"op": "sync", "mirror": True})
+        self.assertIsNone(result["field"])
+        self.assertEqual(result["target"]["generation"], 2)
+
+    def test_shortcuts_are_named_deduplicated_and_bound_to_target(self):
+        phone = self.pair("手机")
+        calls = []
+        self.hub.shortcut = lambda *args: calls.append(args)
+        body = dict(op="shortcut", request=token(), seq=1, generation=1, name="Win+Shift+S")
+        self.assertTrue(self.hub.operate(phone, body)["ok"])
+        self.assertTrue(self.hub.operate(phone, body)["ok"])
+        self.assertEqual(self.send(phone, "shortcut", 2, generation=1, name="bad")["error"], "invalid")
+        self.active = self.second
+        self.assertEqual(self.send(phone, "shortcut", 3, generation=1, name="Ctrl+V")["error"], "target_changed")
+        self.assertEqual(calls, [(self.first, (91, 16, 83))])
+
     def test_invite_is_one_time_but_same_claim_can_retry(self):
         invite = self.hub.invite_id
         claim = token()

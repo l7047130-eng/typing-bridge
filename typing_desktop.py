@@ -123,7 +123,12 @@ class ReceiverWindow:
         self.label(right, "发送到手机或平板", size=12, weight="bold").pack(fill="x")
         self.device = ttk.Combobox(right, state="readonly")
         self.device.pack(fill="x", pady=(8, 8))
-        self.outbound = self.textbox(right, 4)
+        self.share = tk.BooleanVar()
+        self.share_box = ttk.Checkbutton(right, text="允许此设备实时读取当前输入框内容", variable=self.share,
+                                         command=self.toggle_share)
+        self.share_box.pack(anchor="w", pady=(0, 6))
+        self.device.bind("<<ComboboxSelected>>", lambda _: self.render_share(self.hub.desktop_state()))
+        self.outbound = self.textbox(right, 3)
         self.outbound.pack(fill="x")
         actions = tk.Frame(right, bg=CARD)
         actions.pack(fill="x", pady=(8, 15))
@@ -147,6 +152,17 @@ class ReceiverWindow:
         return tk.Text(parent, height=height, wrap="word", bg="#f4f7fb", fg=INK, insertbackground=INK,
                        padx=8, pady=7, bd=0, highlightbackground="#d9e3f2", highlightthickness=1,
                        highlightcolor=ACCENT, undo=True)
+
+    def toggle_share(self):
+        index = self.device.current()
+        if 0 <= index < len(self.device_ids):
+            self.hub.share_field(self.device_ids[index] if self.share.get() else None)
+
+    def render_share(self, view):
+        index = self.device.current()
+        valid = 0 <= index < len(self.device_ids)
+        self.share_box.configure(state="normal" if valid else "disabled")
+        self.share.set(valid and self.device_ids[index] == view["shared_device"])
 
     def toggle_pointer(self):
         enabled = self.pointer.get()
@@ -335,6 +351,7 @@ class ReceiverWindow:
             else:
                 self.device.set("暂无配对设备")
 
+        self.render_share(view)
         newest = list(reversed(view["inbox"]))
         if newest != self.inbox_items:
             self.inbox_items = newest

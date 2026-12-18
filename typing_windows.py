@@ -103,8 +103,9 @@ def horizontal_keys(steps):
             yield from key_press(key, flags=1)
 
 
-def edit_text(target, delete, text, enter=False, arrow=None, move_before=0, move_after=0):
-    events = list(horizontal_keys(move_before))
+def edit_text(target, delete, text, enter=False, arrow=None, move_before=0, move_after=0, collapse=False):
+    events = list(key_press(ARROWS["right"], flags=1)) if collapse else []
+    events.extend(horizontal_keys(move_before))
     for _ in range(delete):
         events.extend(key_press(8))
     encoded = text.encode("utf-16-le")
@@ -119,6 +120,18 @@ def edit_text(target, delete, text, enter=False, arrow=None, move_before=0, move
         events.extend(key_press(13))
     if arrow:
         events.extend(key_press(ARROWS[arrow], flags=1))
+    dispatch_keys(target, events)
+
+
+def shortcut(target, keys):
+    presses = [(key & 0xff, int(33 <= key <= 46 or key in (91, 93, 111, 144, 0x10D)
+                                or 173 <= key <= 179)) for key in keys]
+    events = [key_event(key, flags=flags) for key, flags in presses]
+    events.extend(key_event(key, flags=flags | 2) for key, flags in reversed(presses))
+    dispatch_keys(target, events)
+
+
+def dispatch_keys(target, events):
     if not events:
         return
     batch = (Input * len(events))(*events)
