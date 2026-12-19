@@ -1,17 +1,44 @@
 import ctypes
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from typing_hub import HubError, Target
 
 if sys.platform == "win32":
     import typing_windows as windows
-    from typing_fields import editable_text
+    from typing_fields import editable_text, snapshot
 
 
 @unittest.skipUnless(sys.platform == "win32", "Win32 only")
 class WindowsInputTests(unittest.TestCase):
+    def test_same_box_empty_then_text_with_dynamic_accessible_name(self):
+        target = Target(1, 2, 3, "测试")
+        automation, ui = Mock(), Mock()
+        ui.UIA_EditControlTypeId = 50004
+        element = automation.GetFocusedElement.return_value
+        element.CurrentControlType = 50004
+        element.CurrentIsPassword = False
+        element.CurrentHelpText = ""
+        element.GetRuntimeId.return_value = (1, 2)
+        pattern = element.GetCurrentPattern.return_value.QueryInterface.return_value
+        pattern.CurrentIsReadOnly = False
+        selection = pattern.GetSelection.return_value
+        selection.Length = 1
+        selected = selection.GetElement.return_value
+        selected.GetAttributeValue.return_value = False
+        selected.GetText.return_value = ""
+        document = pattern.DocumentRange
+        document.GetAttributeValue.side_effect = OSError("style not supported")
+        with patch("typing_fields.read_target", return_value=target), \
+                patch("typing_fields.classic_edit", return_value=NotImplemented):
+            for text, pos in [("", 0), ("正文", 2), ("正文", 1)]:
+                pattern.CurrentValue = element.CurrentName = text
+                document.GetText.return_value = text + "\r" if text else "\ufffc"
+                document.Clone.return_value.GetText.return_value = text[:pos]
+                self.assertEqual(snapshot(automation, ui, target),
+                                 {"id": "1.2", "text": text, "start": pos, "end": pos})
+
     def test_placeholder_never_becomes_editable_text(self):
         self.assertEqual(editable_text("\ufffc", "", ["发送消息"], False), "")
         self.assertEqual(editable_text("建议下一步", "", [], False), "")

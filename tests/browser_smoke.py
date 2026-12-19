@@ -252,7 +252,8 @@ def main():
             count = len(writes)
             editor.press("Enter")
             wait_for(lambda: len(writes) > count)
-            expect(phone.locator("#mirror-toggle")).to_have_text("恢复回读")
+            expect(phone.locator("#mirror-status")).to_contain_text("等待电脑确认")
+            expect(phone.locator("#mirror-toggle")).to_have_text("暂停回读")
             assert editor.input_value() == "切换窗口\n"
             assert writes[count:] == [(first, "\n")]
             phone.locator("#newline").click()
@@ -260,7 +261,23 @@ def main():
             assert editor.input_value() == "切换窗口\n\n"
             assert writes[-1] == (first, "\n")
             wait_for(lambda: phone.evaluate("!busy"))
-            phone.locator("#mirror-toggle").click()
+            # A delayed or absent newline echo must not turn off all later reads.
+            expect(phone.locator("#mirror-status")).to_contain_text("等待电脑确认")
+            field[0] = dict(field[0], text="切换窗口\n\n", start=6, end=6)
+            expect(phone.locator("#mirror-status")).to_contain_text("已同步")
+            field[0] = dict(field[0], start=1, end=1)
+            wait_for(lambda: editor.evaluate("e => e.selectionStart === 1"))
+            field[0] = dict(field[0], text="切换窗口", start=4, end=4)
+            expect(editor).to_have_value("切换窗口")
+            editor.press("Enter")
+            expect(phone.locator("#mirror-status")).to_contain_text("等待电脑确认")
+            field[0] = dict(field[0], id="four", text="同窗口切换", start=2, end=2)
+            expect(editor).to_have_value("同窗口切换")
+            active[0] = second
+            field[0] = dict(field[0], id="five", text="第二个窗口", start=1, end=1)
+            expect(editor).to_have_value("第二个窗口")
+            active[0] = first
+            field[0] = dict(field[0], id="three", text="切换窗口", start=2, end=2)
             expect(editor).to_have_value("切换窗口")
             phone.locator("#mirror-toggle").click()
             field[0] = dict(field[0], text="自动推荐的下一句话", start=0, end=0)

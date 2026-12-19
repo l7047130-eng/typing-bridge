@@ -35,6 +35,11 @@ class HubError(Exception):
 
 
 @dataclass(frozen=True)
+class FieldUnavailable:
+    reason: str
+
+
+@dataclass(frozen=True)
 class Target:
     window: int
     control: int
@@ -358,12 +363,16 @@ class Hub:
             inbox_id = peer.inbox[-1]["id"] if peer.inbox else ""
             if device != self.shared_device or generation != self.generation:
                 field = None
+            reason = None
+            if isinstance(field, FieldUnavailable):
+                reason, field = field.reason, None
             revision = hashlib.sha256(repr(field).encode()).hexdigest() if field else None
             return {
                 "ok": True, "name": peer.name, "seq": peer.seq, "pointer": self.pointer_enabled,
                 "pointer_seq": peer.pointer_seq,
                 "shortcuts": CATALOG if self.shortcut and body.get("catalog") else None,
                 "sharing": device == self.shared_device,
+                "field_reason": reason,
                 "revision": revision,
                 "field": field if revision != body.get("revision") else None,
                 "target": self.target_state(), "inbox_id": inbox_id,

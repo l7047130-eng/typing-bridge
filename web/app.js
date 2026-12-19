@@ -41,6 +41,15 @@ let fieldRevision = null;
 let sharing = false;
 let mirrorPaused = false;
 let expectedBreak = null;
+let fieldReason = null;
+const readMessages = {
+  unsupported: "此控件不提供正文读取",
+  selection: "暂未读到电脑光标",
+  length: "内容超过 4000 字符",
+  ambiguous: "无法区分提示与正文",
+  provider: "控件读取失败，正在重试",
+  timeout: "电脑响应较慢，正在重试",
+};
 let catalog = null;
 let editRevision = 0;
 let nextRead = 0;
@@ -157,7 +166,10 @@ function forgetDevice() {
 function acceptTarget(next) {
   if (!next) return;
   if (next.generation < target.generation) return;
-  if (next.generation !== target.generation) clearModifiers();
+  if (next.generation !== target.generation) {
+    clearModifiers();
+    fieldReason = null;
+  }
   if (next.generation !== target.generation && live.checked && recipient.value === cursor) {
     if (composing) ignoreComposition = true;
     if (field) discardLive();
@@ -211,7 +223,8 @@ function renderComposer() {
   setText($("mirror-toggle"), mirrorPaused ? "恢复回读" : "暂停回读");
   setText($("mirror-status"), !sharing ? "未允许读取 · 仅发送输入"
     : mirrorPaused ? "已暂停回读 · 仅发送输入"
-    : field ? "已允许读取 · 原文和光标已同步" : "已允许读取 · 暂未读到原文");
+    : expectedBreak?.waiting ? "正在等待电脑确认换行"
+    : readMessages[fieldReason] || (field ? "已允许读取 · 原文和光标已同步" : "已允许读取 · 暂未读到原文"));
   setText($("key-target"), present ? target.label : messages.ime_inactive);
   setText($("reset"), field ? "退出回读" : "清空");
   $("reset").disabled = busy || Boolean(pending) || (!hasText && !field && !inDoubt);
@@ -313,15 +326,18 @@ draft.addEventListener("blur", () => showRemoteSelection());
 function acceptField(next) {
   // A chat editor can omit a final empty line or expose a layout-only break.
   // Never undo a local newline or retry Shift+Enter on an ambiguous echo.
-  if (expectedBreak && field && (!next || next.id === field.id)) {
+  if (expectedBreak && (!next || next.id === expectedBreak.before.id)) {
     const { before, after } = expectedBreak;
-    if (!next || (next.text !== after && (next.text === before || next.text === after + "\n"))) {
-      if (Date.now() < expectedBreak.until) return false;
-      mirrorPaused = true;
-      field = expectedBreak = null;
-      showRemoteSelection();
-      feedback("电脑未确认换行，已保留手机内容并暂停回读。");
-      return;
+    const unchanged = next && next.text === before.text && next.start === before.start && next.end === before.end;
+    const layoutBreak = next && next.text === after + "\n" && next.end === after.length;
+    if (!next || unchanged || layoutBreak) {
+      if (Date.now() >= expectedBreak.until) {
+        expectedBreak.waiting = true;
+        // Keep polling. Use the actual computer state for the next guarded edit.
+        field = next;
+        showRemoteSelection();
+      }
+      return false;
     }
   }
   expectedBreak = null;
@@ -331,7 +347,7 @@ function acceptField(next) {
   }
   // A confirmed live draft can predate permission or a working UIA provider.
   if (draft.value !== committed || extraDeletes) return;
-  if (field && field.id === next.id && field.text === next.text &&
+  if (field && draft.value === next.text && field.id === next.id && field.text === next.text &&
       field.start === next.start && field.end === next.end) return;
   clearTimeout(editTimer);
   field = next;
@@ -365,10 +381,12 @@ async function sync() {
     acceptTarget(result.target);
     if (!catalog && result.shortcuts) setupKeys(result.shortcuts);
     sharing = Boolean(result.sharing);
-    if (!sharing && field) discardLive();
+    if (!sharing && (field || expectedBreak)) discardLive();
     if (mirror && wantsField() && revision === editRevision && result.target.generation === target.generation
         && !pending && !busy && !composing && !inDoubt && draft.value === committed) {
-      if (!result.revision || result.revision !== fieldRevision) {
+      fieldReason = result.field_reason;
+      if (fieldReason !== "timeout" && fieldReason !== "provider" &&
+          (!result.revision || result.revision !== fieldRevision)) {
         if (acceptField(result.field) !== false) fieldRevision = field ? result.revision : null;
       }
     }
@@ -538,9 +556,10 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
         if (transaction.version === resetVersion) {
           committed = transaction.full;
           committedCaret = transaction.caret;
+          const previous = expectedBreak?.before || field;
+          expectedBreak = previous && transaction.payload.text.includes("\n") && transaction.full.endsWith("\n")
+            ? { before: previous, after: transaction.full, until: Date.now() + 650 } : null;
           if (field) {
-            expectedBreak = transaction.payload.text.includes("\n") && transaction.full.endsWith("\n")
-              ? { before: field.text, after: transaction.full, until: Date.now() + 650 } : null;
             fieldRevision = null;
             field = { id: field.id, text: committed, start: transaction.offset, end: transaction.offset };
             if (document.activeElement !== draft) showRemoteSelection();

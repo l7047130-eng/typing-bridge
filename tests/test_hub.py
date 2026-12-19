@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from nacl.exceptions import CryptoError
 
 from typing_http import pack, unpack
-from typing_hub import DESKTOP, Hub, HubError, Target, token
+from typing_hub import DESKTOP, FieldUnavailable, Hub, HubError, Target, token
 
 
 class TypingHubTests(unittest.TestCase):
@@ -43,6 +43,19 @@ class TypingHubTests(unittest.TestCase):
         self.assertTrue(self.send(phone, "edit", 2, generation=1, base=field, text="新")["ok"])
         self.hub.revoke(phone)
         self.assertIsNone(self.hub.shared_device)
+
+    def test_read_error_cannot_be_used_as_an_edit_base(self):
+        phone, tablet = self.pair("手机"), self.pair("平板")
+        self.hub.share_field(phone)
+        self.hub.read_field = lambda _: FieldUnavailable("selection")
+        request = {"op": "sync", "mirror": True}
+        result = self.hub.operate(phone, request)
+        self.assertEqual(result["field_reason"], "selection")
+        self.assertIsNone(result["field"])
+        self.assertIsNone(self.hub.operate(tablet, request)["field_reason"])
+        reply = self.send(phone, "edit", 1, generation=1, text="a", base={"reason": "selection"})
+        self.assertEqual(reply["error"], "field_changed")
+        self.assertFalse(self.writes)
 
     def test_switch_while_reading_discards_snapshot(self):
         phone = self.pair("手机")

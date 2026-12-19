@@ -4,8 +4,9 @@ from concurrent.futures import Future
 from queue import Queue, Full
 import threading
 import sys
+from _ctypes import COMError
 
-from typing_hub import MAX_TEXT
+from typing_hub import FieldUnavailable, MAX_TEXT
 from typing_windows import read_target, native, c, w, UPTR, window_class, get_style
 
 send_timeout = native("SendMessageTimeoutW", w.LPARAM, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
@@ -43,21 +44,31 @@ def classic_edit(target):
 
 
 def normalize(text):
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\u2029", "\n").replace("\u2028", "\n")
 
 
-def editable_text(raw, value, hints, mixed):
+def optional_property(read):
+    # UIA providers need not implement style or description attributes.
+    try:
+        return read()
+    except (COMError, OSError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def editable_text(raw, value, hints, ambiguous):
     """TextPattern may include placeholder objects, CSS hints and a final layout break."""
     text = normalize(raw)
     if value is not None:
         value = normalize(value)
         if not value:
             return ""
-        if text == value + "\n" and value.endswith("\n"):
+        if text == value + "\n":
+            text = value
+        elif text.replace("\xa0", " ") == value.replace("\xa0", " "):
             text = value
         elif text != value:
             return None
-    if "\ufffc" in text or mixed:
+    if "\ufffc" in text or ambiguous:
         return None
     # Some rich editors expose a pseudo-element as both the value and the
     # document. Don't use ambiguous content as an editable baseline.
@@ -65,6 +76,26 @@ def editable_text(raw, value, hints, mixed):
     if visible and any(visible == (hint or "").strip() for hint in hints):
         return None
     return text
+
+
+def possible_hint(automation, ui, document):
+    """Unsupported foreground color is not evidence of generated content."""
+    attribute = ui.UIA_ForegroundColorAttributeId
+    color = document.GetAttributeValue(attribute)
+    if isinstance(color, int) or color != automation.ReservedMixedAttributeValue:
+        return False
+    # Ordinary rich text may contain several styles. Check the edges where
+    # Chromium exposes generated placeholders and completion suffixes.
+    for start, end in ((0, 1), (1, 0)):
+        edge = document.Clone()
+        edge.MoveEndpointByRange(end, document, start)
+        edge.MoveEndpointByUnit(end, ui.TextUnit_Character, end - start)
+        color = edge.GetAttributeValue(attribute)
+        if isinstance(color, int):
+            channels = [(color >> shift) & 255 for shift in (0, 8, 16)]
+            if max(channels) - min(channels) <= 20 and 48 <= min(channels) <= 220:
+                return True
+    return False
 
 
 def snapshot(automation, ui, target):
@@ -81,17 +112,19 @@ def snapshot(automation, ui, target):
         return None
     pattern = element.GetCurrentPattern(ui.UIA_TextPatternId)
     if not pattern:
-        return None
+        return FieldUnavailable("unsupported")
     pattern = pattern.QueryInterface(ui.IUIAutomationTextPattern)
     document = pattern.DocumentRange
     selection = pattern.GetSelection()
     if not selection or selection.Length != 1:
-        return None
+        return FieldUnavailable("selection")
     selected = selection.GetElement(0)
     if selected.GetAttributeValue(ui.UIA_IsReadOnlyAttributeId) != False:
         return None
     raw = document.GetText(MAX_TEXT + 2)
-    if len(raw) > MAX_TEXT or "\x00" in raw:
+    if len(raw) > MAX_TEXT:
+        return FieldUnavailable("length")
+    if "\x00" in raw:
         return None
     value_pattern = element.GetCurrentPattern(ui.UIA_ValuePatternId)
     value = None
@@ -100,19 +133,27 @@ def snapshot(automation, ui, target):
         if value_pattern.CurrentIsReadOnly:
             return None
         value = value_pattern.CurrentValue
-    color = document.GetAttributeValue(ui.UIA_ForegroundColorAttributeId)
-    text = editable_text(raw, value, (element.CurrentHelpText, element.CurrentName),
-                         not isinstance(color, int) and bool(raw))
-    if text is None or len(text.encode("utf-16-le")) > MAX_TEXT * 2:
-        return None
+    # CurrentName can be a live copy of the actual input. It is not a
+    # placeholder. Only use a separate help description as a hint.
+    ambiguous = bool(raw) and value != "" and optional_property(lambda: possible_hint(automation, ui, document))
+    text = editable_text(raw, value, (optional_property(lambda: element.CurrentHelpText),), ambiguous)
+    if text is None:
+        return FieldUnavailable("ambiguous")
+    if len(text.encode("utf-16-le")) > MAX_TEXT * 2:
+        return FieldUnavailable("length")
     prefix = document.Clone()
     prefix.MoveEndpointByRange(ui.TextPatternRangeEndpoint_End, selected, ui.TextPatternRangeEndpoint_Start)
     before = normalize(prefix.GetText(MAX_TEXT + 2))
     marked = normalize(selected.GetText(MAX_TEXT + 2))
     if not text and value == "":
         before = marked = ""
-    if not text.startswith(before + marked):
-        return None
+    elif normalize(raw) == text + "\n" and before + marked == text + "\n":
+        if marked:
+            marked = marked[:-1]
+        else:
+            before = before[:-1]
+    if not text.replace("\xa0", " ").startswith((before + marked).replace("\xa0", " ")):
+        return FieldUnavailable("selection")
     current = automation.GetFocusedElement()
     if not current or current.CurrentIsPassword or not automation.CompareElements(element, current):
         return None
@@ -146,7 +187,7 @@ class FieldReader:
             try:
                 value = snapshot(automation, ui, target) if read_target() == target else None
             except (OSError, ValueError, AttributeError, TypeError, comtypes.COMError):
-                value = None
+                value = FieldUnavailable("provider")
             result.set_result(value)
             del value, result
 
@@ -154,7 +195,7 @@ class FieldReader:
         result = Future()
         try:
             self.requests.put_nowait((target, result))
-            return result.result(timeout=0.18)
+            return result.result(timeout=0.35)
         except (Full, TimeoutError):
             result.cancel()
-            return None
+            return FieldUnavailable("timeout")
