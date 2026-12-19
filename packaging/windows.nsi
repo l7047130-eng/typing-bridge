@@ -138,10 +138,12 @@ FunctionEnd
 !macroend
 
 Section "安装" Main
+  !include "${ROOT}\packaging\install-adb.nsh"
+  !include "${ADB_FILES}"
   !insertmacro RemoveLegacyIme
   SetOutPath "$INSTDIR"
   SetOverwrite on
-  File /r "${PAYLOAD}\*"
+  File /r /x adb "${PAYLOAD}\*"
 
   SetOutPath "${SYSTEM_DIR}"
   WriteUninstaller "${SYSTEM_DIR}\Uninstall.exe"

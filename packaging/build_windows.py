@@ -63,7 +63,15 @@ def main():
     bundle = WORK / "runtime" / "TypingBridge"
     uninstall = WORK / "uninstall-payload.nsh"
     build_payload(bundle, uninstall)
+    # The installer compares these files individually before replacing them.
+    adb = bundle / "_internal" / ".tools" / "adb"
+    adb_include = WORK / "install-adb.nsh"
+    adb_include.write_text("".join(
+        f'!insertmacro InstallAdbFile {nsis_string(file.name)}\n'
+        for file in sorted(adb.glob("*")) if file.is_file()
+    ), encoding="utf-8-sig")
     variables = {
+        "ADB_FILES": adb_include,
         "APP_ICON": icon, "PAYLOAD": bundle, "UNINSTALL_PAYLOAD": uninstall, "ROOT": ROOT,
         "APP_VERSION": runpy.run_path(str(ROOT / "typing_updates.py"))["VERSION"],
         "OUTPUT": OUTPUT / "TypingBridge-Windows-x64-Setup.exe",

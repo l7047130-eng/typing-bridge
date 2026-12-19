@@ -89,11 +89,16 @@ Android 相机扫码时可以轻点画面对焦，也可以用「从图片识别
 
 也可以从接收端向手机或平板发字。移动网页可选电脑收件箱或另一台移动设备。接收方点「复制」后粘贴。
 
+## Windows 覆盖升级
+
+安装程序会逐个比较自带的 ADB 文件，内容相同时直接保留，即使 USB 服务还在运行也无需覆盖。若 USB 组件确实需要更新且被占用，请退出接收端，在任务管理器中确认 adb.exe 来自当前安装目录的 `_internal\.tools\adb`，结束该进程后点「重试」。这会暂时断开使用该服务的 USB 调试连接。
+
 ## 构建和测试
 
 ```powershell
 python -m unittest discover -s tests
 python tests/browser_smoke.py
+python tests/installer_smoke.py
 .\.tools\windows-build-venv\Scripts\python.exe packaging/build_windows.py
 python packaging/build_android.py
 python packaging/build_update_manifest.py
