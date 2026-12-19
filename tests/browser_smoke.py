@@ -246,6 +246,29 @@ def main():
             field[0] = {"id": "three", "text": "切换窗口", "start": 2, "end": 2}
             expect(editor).to_have_value("切换窗口", timeout=950)
             assert before == (len(writes), len(edits))
+            editor.focus()
+            field[0] = dict(field[0], start=4, end=4)
+            wait_for(lambda: phone.evaluate("!busy && committedCaret === 4"))
+            count = len(writes)
+            editor.press("Enter")
+            wait_for(lambda: len(writes) > count)
+            expect(phone.locator("#mirror-toggle")).to_have_text("恢复回读")
+            assert editor.input_value() == "切换窗口\n"
+            assert writes[count:] == [(first, "\n")]
+            phone.locator("#newline").click()
+            wait_for(lambda: len(writes) == count + 2)
+            assert editor.input_value() == "切换窗口\n\n"
+            assert writes[-1] == (first, "\n")
+            wait_for(lambda: phone.evaluate("!busy"))
+            phone.locator("#mirror-toggle").click()
+            expect(editor).to_have_value("切换窗口")
+            phone.locator("#mirror-toggle").click()
+            field[0] = dict(field[0], text="自动推荐的下一句话", start=0, end=0)
+            phone.wait_for_timeout(350)
+            expect(editor).to_have_value("")
+            field[0] = dict(field[0], text="切换窗口", start=2, end=2)
+            phone.locator("#mirror-toggle").click()
+            expect(editor).to_have_value("切换窗口")
             editor.press("X")
             wait_for(lambda: writes[-1] == (first, "X") or writes[-1] == (first, "x"))
             field[0] = {"id": "three", "text": "切X换窗口", "start": 2, "end": 2}

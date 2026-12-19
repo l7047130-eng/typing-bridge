@@ -39,6 +39,8 @@ let resetVersion = 0;
 let field = null;
 let fieldRevision = null;
 let sharing = false;
+let mirrorPaused = false;
+let expectedBreak = null;
 let catalog = null;
 let editRevision = 0;
 let nextRead = 0;
@@ -204,8 +206,11 @@ function renderComposer() {
   $("mode-label").hidden = !insert;
   const locked = busy || Boolean(pending) || (!field && Boolean(committed)) || inDoubt;
   live.disabled = recipient.disabled = locked;
-  $("mirror-status").hidden = !editing || floating;
+  $("mirror-row").hidden = !editing || floating;
+  $("mirror-toggle").hidden = !sharing;
+  setText($("mirror-toggle"), mirrorPaused ? "恢复回读" : "暂停回读");
   setText($("mirror-status"), !sharing ? "未允许读取 · 仅发送输入"
+    : mirrorPaused ? "已暂停回读 · 仅发送输入"
     : field ? "已允许读取 · 原文和光标已同步" : "已允许读取 · 暂未读到原文");
   setText($("key-target"), present ? target.label : messages.ime_inactive);
   setText($("reset"), field ? "退出回读" : "清空");
@@ -274,7 +279,7 @@ async function copyText(text) {
 }
 
 function wantsField() {
-  return !floating && live.checked && (!recipient.value || recipient.value === cursor)
+  return !floating && !mirrorPaused && live.checked && (!recipient.value || recipient.value === cursor)
     && !$("keyboard-panel").hidden && !document.hidden;
 }
 
@@ -306,6 +311,20 @@ draft.addEventListener("scroll", () => { remoteSelection.scrollTop = draft.scrol
 draft.addEventListener("blur", () => showRemoteSelection());
 
 function acceptField(next) {
+  // A chat editor can omit a final empty line or expose a layout-only break.
+  // Never undo a local newline or retry Shift+Enter on an ambiguous echo.
+  if (expectedBreak && field && (!next || next.id === field.id)) {
+    const { before, after } = expectedBreak;
+    if (!next || (next.text !== after && (next.text === before || next.text === after + "\n"))) {
+      if (Date.now() < expectedBreak.until) return false;
+      mirrorPaused = true;
+      field = expectedBreak = null;
+      showRemoteSelection();
+      feedback("电脑未确认换行，已保留手机内容并暂停回读。");
+      return;
+    }
+  }
+  expectedBreak = null;
   if (!next) {
     if (field) discardLive();
     return;
@@ -350,8 +369,7 @@ async function sync() {
     if (mirror && wantsField() && revision === editRevision && result.target.generation === target.generation
         && !pending && !busy && !composing && !inDoubt && draft.value === committed) {
       if (!result.revision || result.revision !== fieldRevision) {
-        acceptField(result.field);
-        fieldRevision = field ? result.revision : null;
+        if (acceptField(result.field) !== false) fieldRevision = field ? result.revision : null;
       }
     }
     touchpad.settings(result.pointer, result.pointer_seq);
@@ -419,6 +437,7 @@ function changed() {
 }
 
 function discardLive() {
+  expectedBreak = null;
   field = null;
   showRemoteSelection();
   fieldRevision = null;
@@ -520,6 +539,8 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
           committed = transaction.full;
           committedCaret = transaction.caret;
           if (field) {
+            expectedBreak = transaction.payload.text.includes("\n") && transaction.full.endsWith("\n")
+              ? { before: field.text, after: transaction.full, until: Date.now() + 650 } : null;
             fieldRevision = null;
             field = { id: field.id, text: committed, start: transaction.offset, end: transaction.offset };
             if (document.activeElement !== draft) showRemoteSelection();
@@ -552,6 +573,27 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
     delete transaction.sendAfter;
   }
 }
+
+function insertNewline() {
+  if (draft.readOnly || composing || inDoubt || (pending && !busy)) return;
+  const { selectionStart: start, selectionEnd: end } = draft;
+  if (draft.value.length - (end - start) >= draft.maxLength) {
+    feedback(messages.invalid_text, true);
+    return;
+  }
+  draft.focus({ preventScroll: true });
+  draft.setRangeText("\n", start, end, "end");
+  changed();
+  if (draft.selectionEnd === draft.value.length) draft.scrollTop = draft.scrollHeight;
+}
+$("newline").addEventListener("mousedown", event => event.preventDefault());
+$("newline").addEventListener("click", insertNewline);
+draft.addEventListener("beforeinput", event => {
+  if (!event.cancelable || composing || event.isComposing ||
+      !["insertLineBreak", "insertParagraph"].includes(event.inputType)) return;
+  event.preventDefault();
+  insertNewline();
+});
 
 draft.addEventListener("compositionstart", () => {
   composing = true;
@@ -594,6 +636,17 @@ live.addEventListener("change", () => {
   if (live.checked) sync();
   renderComposer();
   scheduleEdit();
+});
+$("mirror-toggle").addEventListener("click", () => {
+  if (busy || composing || pending || inDoubt || draft.value !== committed) {
+    feedback("请先完成当前输入，再切换回读。");
+    return;
+  }
+  mirrorPaused = !mirrorPaused;
+  discardLive();
+  feedback(mirrorPaused ? "仅同步手机接下来输入的文字。" : "");
+  renderComposer();
+  if (!mirrorPaused) sync();
 });
 $("reset").addEventListener("click", () => {
   if (field) live.checked = false;

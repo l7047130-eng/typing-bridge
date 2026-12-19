@@ -97,6 +97,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .target strong { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; }
 .target .subtle { font-size: 12px; }
 .draft-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#newline { margin-left: auto; }
+.mirror-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-height: 44px; }
 #send { min-width: 7em; }
 .draft-area { position: relative; }
 #draft { display: block; height: 142px; max-height: none; }

@@ -65,9 +65,13 @@
           </div>
         </div>
 
-        <p class="subtle" id="mirror-status" hidden></p>
+        <div class="mirror-row" id="mirror-row" hidden>
+          <p class="subtle" id="mirror-status"></p>
+          <button id="mirror-toggle" class="small" type="button" hidden>暂停回读</button>
+        </div>
         <div class="draft-heading">
           <label for="draft" class="field-title">输入文字</label>
+          <button id="newline" class="small" type="button">换行</button>
           <button id="send" class="primary" type="button">发送</button>
         </div>
         <div class="draft-area">

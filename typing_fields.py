@@ -46,6 +46,27 @@ def normalize(text):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def editable_text(raw, value, hints, mixed):
+    """TextPattern may include placeholder objects, CSS hints and a final layout break."""
+    text = normalize(raw)
+    if value is not None:
+        value = normalize(value)
+        if not value:
+            return ""
+        if text == value + "\n" and value.endswith("\n"):
+            text = value
+        elif text != value:
+            return None
+    if "\ufffc" in text or mixed:
+        return None
+    # Some rich editors expose a pseudo-element as both the value and the
+    # document. Don't use ambiguous content as an editable baseline.
+    visible = text.strip()
+    if visible and any(visible == (hint or "").strip() for hint in hints):
+        return None
+    return text
+
+
 def snapshot(automation, ui, target):
     element = automation.GetFocusedElement()
     if (not element or not element.CurrentHasKeyboardFocus or element.CurrentIsPassword
@@ -72,13 +93,24 @@ def snapshot(automation, ui, target):
     raw = document.GetText(MAX_TEXT + 2)
     if len(raw) > MAX_TEXT or "\x00" in raw:
         return None
-    text = normalize(raw)
-    if len(text.encode("utf-16-le")) > MAX_TEXT * 2:
+    value_pattern = element.GetCurrentPattern(ui.UIA_ValuePatternId)
+    value = None
+    if value_pattern:
+        value_pattern = value_pattern.QueryInterface(ui.IUIAutomationValuePattern)
+        if value_pattern.CurrentIsReadOnly:
+            return None
+        value = value_pattern.CurrentValue
+    color = document.GetAttributeValue(ui.UIA_ForegroundColorAttributeId)
+    text = editable_text(raw, value, (element.CurrentHelpText, element.CurrentName),
+                         not isinstance(color, int) and bool(raw))
+    if text is None or len(text.encode("utf-16-le")) > MAX_TEXT * 2:
         return None
     prefix = document.Clone()
     prefix.MoveEndpointByRange(ui.TextPatternRangeEndpoint_End, selected, ui.TextPatternRangeEndpoint_Start)
     before = normalize(prefix.GetText(MAX_TEXT + 2))
     marked = normalize(selected.GetText(MAX_TEXT + 2))
+    if not text and value == "":
+        before = marked = ""
     if not text.startswith(before + marked):
         return None
     current = automation.GetFocusedElement()

@@ -7,10 +7,24 @@ from typing_hub import HubError, Target
 
 if sys.platform == "win32":
     import typing_windows as windows
+    from typing_fields import editable_text
 
 
 @unittest.skipUnless(sys.platform == "win32", "Win32 only")
 class WindowsInputTests(unittest.TestCase):
+    def test_placeholder_never_becomes_editable_text(self):
+        self.assertEqual(editable_text("\ufffc", "", ["发送消息"], False), "")
+        self.assertEqual(editable_text("建议下一步", "", [], False), "")
+        self.assertIsNone(editable_text("建议下一步\n", "建议下一步\n", [], True))
+        self.assertIsNone(editable_text("试试这个", "试试这个", ["试试这个"], False))
+        self.assertIsNone(editable_text("灰字正文", "正文", [], False))
+        self.assertEqual(editable_text("正文", "正文", ["给我一些建议"], False), "正文")
+
+    def test_keep_real_breaks_without_chromium_layout_break(self):
+        self.assertEqual(editable_text("第一行\r\n\r\n", "第一行\n", [], False), "第一行\n")
+        self.assertEqual(editable_text("第一行\n\n", "第一行\n\n", [], False), "第一行\n\n")
+        self.assertEqual(editable_text("\n", "\n", [], False), "\n")
+
     def test_edit_batches_backspace_and_unicode_without_an_input_method(self):
         target = Target(3, 4, 5, "编辑器")
         def capture(count, data, size):

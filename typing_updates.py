@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 RELEASES = "https://github.com/l7047130-eng/typing-bridge/releases"
 RELEASE_PAGE = f"{RELEASES}/latest"
 MANIFEST = "TypingBridge-Update.json"
