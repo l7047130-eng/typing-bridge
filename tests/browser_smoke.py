@@ -187,11 +187,59 @@ def main():
             wait_for(lambda: edits[-1] == (second, 0, "", True))
             expect(editor).to_have_value("")
 
+            # Observe a composition and an intentionally delayed live acknowledgement.
+            wait_for(lambda: phone.evaluate("!busy && !pending"))
+            editor.focus()
+            editor.evaluate("""input => {
+                window.sendMutations = 0;
+                const send = document.getElementById("send");
+                new MutationObserver(records => window.sendMutations += records.length)
+                    .observe(send, {attributes:true, childList:true, subtree:true});
+                window.draftTop = input.getBoundingClientRect().top;
+                window.pageHeight = document.documentElement.scrollHeight;
+                input.dispatchEvent(new CompositionEvent("compositionstart"));
+                input.value = "中文";
+                input.dispatchEvent(new CompositionEvent("compositionend"));
+            }""")
+            wait_for(lambda: writes[-1] == (second, "中文"))
+            wait_for(lambda: phone.evaluate("!busy && committed === '中文'"))
+            changes = editor.evaluate("""input => [window.sendMutations,
+                input.getBoundingClientRect().top - window.draftTop,
+                document.documentElement.scrollHeight - window.pageHeight]""")
+            assert changes == [0, 0, 0], changes
+            phone.evaluate("""() => {
+                const original = exchange;
+                exchange = async (...args) => {
+                    const result = await original(...args);
+                    if (args[2].op === "edit") {
+                        exchange = original;
+                        await new Promise(resolve => window.releaseEdit = resolve);
+                    }
+                    return result;
+                };
+            }""")
+            editor.fill("中文输入")
+            wait_for(lambda: phone.evaluate("typeof window.releaseEdit === 'function'"))
+            assert phone.evaluate("window.sendMutations") == 0
+            send_count = len(edits)
+            phone.locator("#send").click()
+            phone.evaluate("window.releaseEdit()")
+            expect(editor).to_have_value("")
+            assert edits[send_count:] == [(second, 0, "", True)]
+
+            editor.fill("中🙂文")
+            wait_for(lambda: phone.evaluate("!busy && committed === '中🙂文'"))
             hub.share_field(device)
             field[0] = {"id": "one", "text": "中🙂文", "start": 3, "end": 3}
-            expect(editor).to_have_value("中🙂文")
-            assert editor.evaluate("e => e.selectionStart") == 3
+            wait_for(lambda: editor.evaluate("e => e.selectionStart === 3"))
             before = len(writes), len(edits)
+            field[0] = dict(field[0], start=1, end=1)
+            wait_for(lambda: editor.evaluate("e => e.selectionStart === 1 && e.selectionEnd === 1"))
+            editor.evaluate("e => e.blur()")
+            expect(phone.locator("#remote-selection")).to_be_visible()
+            field[0] = dict(field[0], end=3)
+            expect(phone.locator("#remote-selection span")).to_have_text("🙂")
+            assert editor.evaluate("e => e.selectionStart === 1 && e.selectionEnd === 3")
             field[0] = {"id": "two", "text": "同窗新框", "start": 2, "end": 2}
             expect(editor).to_have_value("同窗新框")
             active[0] = first
@@ -252,7 +300,7 @@ def main():
             wait_for(lambda: any(frame[4] == "left" for frame in mouse[start_count:]))
 
             phone.goto(address + "?floating=1")
-            phone.wait_for_function("window.typingBridgeLive?.state().online")
+            wait_for(lambda: phone.evaluate("window.typingBridgeLive?.state().online"))
             def floating_input(text, deletes=0):
                 return phone.evaluate("""([value, deletes]) => {
                     const keyboard = window.typingBridgeLive;
@@ -266,7 +314,7 @@ def main():
             wait_for(lambda: edits[-1] == (second, 2, ""))
             assert floating_input("", 1)
             wait_for(lambda: edits[-1] == (second, 1, ""))
-            phone.wait_for_function("window.typingBridgeLive.state().canSubmit")
+            wait_for(lambda: phone.evaluate("window.typingBridgeLive.state().canSubmit"))
             assert phone.evaluate("""() => {
                 const keyboard = window.typingBridgeLive;
                 const version = keyboard.state().reset;
@@ -274,7 +322,7 @@ def main():
                 return keyboard.submit(version) && !keyboard.submit(version);
             }""")
             wait_for(lambda: edits[-1] == (second, 0, "发送测试", True))
-            phone.wait_for_function("window.typingBridgeLive.state().canSubmit")
+            wait_for(lambda: phone.evaluate("window.typingBridgeLive.state().canSubmit"))
             assert phone.evaluate("""() => {
                 const keyboard = window.typingBridgeLive;
                 const version = keyboard.state().reset;

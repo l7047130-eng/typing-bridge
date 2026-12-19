@@ -121,14 +121,18 @@ async function exchange(path, auth, payload) {
   }
 }
 
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
 function feedback(text, error = false) {
-  $("feedback").textContent = text;
-  $("feedback").dataset.error = String(error);
+  setText($("feedback"), text);
+  if ($("feedback").dataset.error !== String(error)) $("feedback").dataset.error = String(error);
 }
 
 function connection(text, connected = false) {
-  $("connection").textContent = text;
-  $("connection").dataset.online = String(connected);
+  setText($("connection"), text);
+  if ($("connection").dataset.online !== String(connected)) $("connection").dataset.online = String(connected);
 }
 
 function showPairing(text, allowPair = Boolean(pairing)) {
@@ -168,7 +172,7 @@ function acceptTarget(next) {
     }
   }
   target = next;
-  renderComposer();
+  // All callers render after updating the transaction and mirror state.
   if (resumeDraft) scheduleEdit();
 }
 
@@ -196,23 +200,26 @@ function renderComposer() {
   const editing = live.checked && insert;
   const hasText = draft.value.length > 0;
   $("target-panel").hidden = !insert;
-  $("target-title").textContent = present ? target.label : messages.ime_inactive;
+  setText($("target-title"), present ? target.label : messages.ime_inactive);
   $("mode-label").hidden = !insert;
   const locked = busy || Boolean(pending) || (!field && Boolean(committed)) || inDoubt;
   live.disabled = recipient.disabled = locked;
   $("mirror-status").hidden = !editing || floating;
-  $("mirror-status").textContent = !sharing ? "仅发送输入 · 可在电脑端允许此设备读取输入框"
-    : field ? "已同步电脑原文和光标" : "当前未读取到原文 · 仅发送输入";
-  $("key-target").textContent = present ? target.label : messages.ime_inactive;
-  $("reset").textContent = field ? "退出回读" : "清空";
+  setText($("mirror-status"), !sharing ? "未允许读取 · 仅发送输入"
+    : field ? "已允许读取 · 原文和光标已同步" : "已允许读取 · 暂未读到原文");
+  setText($("key-target"), present ? target.label : messages.ime_inactive);
+  setText($("reset"), field ? "退出回读" : "清空");
   $("reset").disabled = busy || Boolean(pending) || (!hasText && !field && !inDoubt);
   $("clear-inbox").disabled = busy || Boolean(pending) || !online;
   write.hidden = !insert || editing;
   write.disabled = busy || !online || Boolean(pending) || composing || inDoubt || !present || !hasText;
-  send.textContent = pending ? "重试上一条" : "发送";
-  send.disabled = busy || !online || (!pending && (
-    composing || inDoubt || (insert ? !present : !draft.value.trim())
+  const syncingEdit = busy && pending?.automatic && !pending.enter && !pending.arrow;
+  const retry = Boolean(pending && !busy);
+  setText(send, retry ? "重试上一条" : "发送");
+  const disabled = (busy && !syncingEdit) || !online || (!retry && (
+    (!editing && composing) || inDoubt || (insert ? !present : !draft.value.trim())
   ));
+  if (send.disabled !== disabled) send.disabled = disabled;
 }
 
 function renderInbox() {
@@ -271,19 +278,51 @@ function wantsField() {
     && !$("keyboard-panel").hidden && !document.hidden;
 }
 
+// A textarea hides its native cursor when unfocused. Show the PC selection
+// without opening the soft keyboard or stealing focus from other controls.
+const remoteSelection = $("remote-selection");
+function showRemoteSelection(reveal = false) {
+  if (!field || draft.value !== field.text || composing) {
+    remoteSelection.hidden = true;
+    remoteSelection.replaceChildren();
+    return;
+  }
+  const { text, start, end } = field;
+  const marker = document.createElement("span");
+  marker.textContent = text.slice(start, end);
+  remoteSelection.replaceChildren(text.slice(0, start), marker, text.slice(end) + "\u200b");
+  remoteSelection.hidden = false;
+  remoteSelection.scrollTop = draft.scrollTop;
+  if (reveal) {
+    const box = remoteSelection.getBoundingClientRect();
+    const point = marker.getBoundingClientRect();
+    if (point.top < box.top || point.top + 24 > box.bottom) {
+      draft.scrollTop += point.top - box.top - box.height / 2;
+      remoteSelection.scrollTop = draft.scrollTop;
+    }
+  }
+}
+draft.addEventListener("scroll", () => { remoteSelection.scrollTop = draft.scrollTop; });
+draft.addEventListener("blur", () => showRemoteSelection());
+
 function acceptField(next) {
   if (!next) {
     if (field) discardLive();
     return;
   }
-  if (!field && (draft.value || committed || extraDeletes)) return;
+  // A confirmed live draft can predate permission or a working UIA provider.
+  if (draft.value !== committed || extraDeletes) return;
   if (field && field.id === next.id && field.text === next.text &&
       field.start === next.start && field.end === next.end) return;
   clearTimeout(editTimer);
   field = next;
-  committed = draft.value = next.text;
+  if (draft.value !== next.text) draft.value = next.text;
+  committed = next.text;
   committedCaret = caretIndex(graphemes(committed), next.end);
-  draft.setSelectionRange(next.start, next.end);
+  if (draft.selectionStart !== next.start || draft.selectionEnd !== next.end) {
+    draft.setSelectionRange(next.start, next.end);
+  }
+  showRemoteSelection(true);
 }
 
 async function sync() {
@@ -381,6 +420,7 @@ function changed() {
 
 function discardLive() {
   field = null;
+  showRemoteSelection();
   fieldRevision = null;
   editRevision++;
   clearTimeout(editTimer);
@@ -472,7 +512,9 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
     pending = null;
     acceptTarget(result.target);
     if (result.ok) {
-      feedback(transaction.enter ? "已在电脑按下回车" : transaction.insert ? "已提交到电脑目标应用" : "已送到设备收件箱");
+      if (!transaction.automatic || transaction.enter) {
+        feedback(transaction.enter ? "已在电脑按下回车" : transaction.insert ? "已提交到电脑目标应用" : "已送到设备收件箱");
+      }
       if (transaction.editing) {
         if (transaction.version === resetVersion) {
           committed = transaction.full;
@@ -480,6 +522,7 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
           if (field) {
             fieldRevision = null;
             field = { id: field.id, text: committed, start: transaction.offset, end: transaction.offset };
+            if (document.activeElement !== draft) showRemoteSelection();
             nextRead = Date.now() + 75;
           }
           extraDeletes = Math.max(0, extraDeletes - transaction.deletes);
@@ -499,9 +542,14 @@ async function queueSend(automatic = false, enter = false, arrow = null) {
     feedback("暂时无法确认结果，请核对电脑后重试。", true);
   } finally {
     busy = false;
-    draft.readOnly = false;
+    if (!transaction.automatic) draft.readOnly = false;
     renderComposer();
-    if (scheduleAgain) scheduleEdit();
+    if (scheduleAgain && transaction.sendAfter && transaction.version === resetVersion &&
+        transaction.payload.generation === target.generation && transaction.sendAfter.text === draft.value &&
+        !composing && online) {
+      queueSend(false, true);
+    } else if (scheduleAgain) scheduleEdit();
+    delete transaction.sendAfter;
   }
 }
 
@@ -552,7 +600,18 @@ $("reset").addEventListener("click", () => {
   resetDraft();
 });
 write.addEventListener("click", () => queueSend());
-send.addEventListener("click", () => queueSend(false, recipient.value === cursor));
+send.addEventListener("click", () => {
+  if (composing) {
+    feedback("请先完成选词，再点发送。");
+    return;
+  }
+  // Bind a tap during live sync to this edit only. Failed or stale edits must never send Enter.
+  if (busy && pending?.automatic && !pending.enter && !pending.arrow) {
+    pending.sendAfter = { text: draft.value };
+    return;
+  }
+  queueSend(false, recipient.value === cursor);
+});
 
 window.typingBridgeLive = {
   state: () => ({

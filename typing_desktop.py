@@ -123,10 +123,14 @@ class ReceiverWindow:
         self.label(right, "发送到手机或平板", size=12, weight="bold").pack(fill="x")
         self.device = ttk.Combobox(right, state="readonly")
         self.device.pack(fill="x", pady=(8, 8))
-        self.share = tk.BooleanVar()
-        self.share_box = ttk.Checkbutton(right, text="允许此设备实时读取当前输入框内容", variable=self.share,
-                                         command=self.toggle_share)
-        self.share_box.pack(anchor="w", pady=(0, 6))
+        permission = tk.Frame(right, bg=CARD)
+        permission.pack(fill="x", pady=(0, 6))
+        self.label(permission, "读取电脑输入框").pack(side="left")
+        self.share_status = self.label(permission, weight="bold")
+        self.share_status.pack(side="left", padx=10)
+        self.share_button = ttk.Button(permission, command=self.toggle_share, width=9)
+        self.share_button.pack(side="right")
+        self.share_state = None
         self.device.bind("<<ComboboxSelected>>", lambda _: self.render_share(self.hub.desktop_state()))
         self.outbound = self.textbox(right, 3)
         self.outbound.pack(fill="x")
@@ -156,13 +160,22 @@ class ReceiverWindow:
     def toggle_share(self):
         index = self.device.current()
         if 0 <= index < len(self.device_ids):
-            self.hub.share_field(self.device_ids[index] if self.share.get() else None)
+            device = self.device_ids[index]
+            shared = self.hub.desktop_state()["shared_device"]
+            self.hub.share_field(None if shared == device else device)
+            self.render_share(self.hub.desktop_state())
 
     def render_share(self, view):
         index = self.device.current()
         valid = 0 <= index < len(self.device_ids)
-        self.share_box.configure(state="normal" if valid else "disabled")
-        self.share.set(valid and self.device_ids[index] == view["shared_device"])
+        allowed = valid and self.device_ids[index] == view["shared_device"]
+        if self.share_state == (valid, allowed):
+            return
+        self.share_state = (valid, allowed)
+        self.share_status.configure(text=("已允许" if allowed else "未允许") if valid else "未选择设备",
+                                    fg="#13734f" if allowed else MUTED)
+        self.share_button.configure(text="取消允许" if allowed else "允许读取",
+                                    state="normal" if valid else "disabled")
 
     def toggle_pointer(self):
         enabled = self.pointer.get()

@@ -70,7 +70,10 @@
           <label for="draft" class="field-title">输入文字</label>
           <button id="send" class="primary" type="button">发送</button>
         </div>
-        <textarea id="draft" maxlength="4000" rows="5" placeholder="用你平时的输入法打字…" enterkeyhint="enter"></textarea>
+        <div class="draft-area">
+          <textarea id="draft" maxlength="4000" rows="5" placeholder="用你平时的输入法打字…" enterkeyhint="enter"></textarea>
+          <div id="remote-selection" aria-hidden="true" hidden></div>
+        </div>
         <div class="actions">
           <label id="mode-label" class="mode">
             <input id="live" type="checkbox">
